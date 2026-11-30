@@ -280,11 +280,31 @@ sample, so compare ratios within the same data set.
 
 ## Future work, by expected value
 
-1. **A reference header per game version.** Compressing one game's inflated
-   header with another game's header as a zstd reference (`--patch-from`) gave
-   201 KB → 102 KB in a quick test. This could cut total output by roughly a
-   third. It needs versioned reference files and a format change, since the
-   decoder must have the same reference.
-2. **Parsing the header** (map tiles, player data) for column-wise encoding.
-3. **Parsing action bodies** per action type. The user explicitly kept action
-   bodies opaque so far.
+Headers are about 85–90% of the output even in redeflate mode, so ideas that
+leave them alone can gain only a few percent. Suggested order: the quick
+measurements in 2 and 4 first, then the real effort on 1.
+
+1. **Parsing the header** (map tiles, player and object data) for column-wise
+   encoding, e.g. terrain and elevation as planes. The user's preferred
+   long-term path. Largest expected gain, most work.
+2. **Diffing chapter headers within a replay.** Each chapter of a multi-chapter
+   replay holds a new copy of the save state, mostly unchanged from the last
+   chapter. zstd's long window may already catch most of this. To measure,
+   compress chapter N against chapter N−1 with `zstd --patch-from` on the
+   9-chapter sample and compare with the current output.
+3. **A reference header per game version** (see the research above:
+   30–50% of the standalone size within an era). The user preferred header
+   parsing over shipping reference blobs. A trained `zstd --train` dictionary
+   is an untested variant, likely weaker than a whole reference header.
+4. **Separate streams for headers and commands**, each with its own
+   compressor (e.g. xz for headers, zstd for commands). Untested. Needs a
+   small format change.
+5. **Float-domain delta for viewlock x/y.** Integer subtraction and XOR on the
+   bits were tried; subtracting as floats was not. Viewlock is only about
+   0.7 MB raw on the corpus, so the gain is under 1% of total output.
+6. **Context-mixing compressors** (zpaq, cmix/paq8) as a ceiling for how far
+   zstd and xz are from the practical limit. A benchmark only, not something
+   to ship: 10–100× slower.
+7. **Parsing action bodies** per action type. The user explicitly kept action
+   bodies opaque so far. The per-type prefix-column experiment gained only
+   0.3% of total output.
