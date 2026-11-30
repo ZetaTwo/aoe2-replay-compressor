@@ -222,8 +222,10 @@ fn action_inverse(data: &[u8]) -> Result<Vec<u8>, Error> {
         return Err(Error::Malformed("action time column has the wrong length"));
     }
     let mut times: Vec<u32> = rest
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().expect("chunk of 4")))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     delta_decode(&mut times);
 

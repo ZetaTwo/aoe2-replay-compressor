@@ -9,7 +9,10 @@ User-facing documentation lives in README.md.
   real replay in `testdata/`. It also asserts that every command parses and
   re-serializes exactly, that every header inflates, and that streams which
   support delta transforms get one. It is skipped if `testdata/` is missing.
-- `cargo clippy --all-targets` and `cargo fmt --check` must stay clean. Lints are
+- `cargo clippy --all-targets` and `cargo fmt --check` must stay clean. CI runs
+  stable with `-D warnings`, and the local default toolchain is an older
+  nightly that misses newer lints, so check with `cargo +stable clippy
+  --all-targets -- -D warnings` before pushing. Lints are
   configured in `Cargo.toml` (`missing_docs`, `unsafe_code = "forbid"`, the
   default clippy groups). README.md is the crate documentation
   (`#![doc = include_str!]`), so its `rust` examples are compiled as doctests and
