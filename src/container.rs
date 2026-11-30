@@ -1,14 +1,16 @@
 //! The re-encoded file format.
 //!
-//! A file is an uncompressed [`FileHeader`] followed by a zstd frame holding a
-//! [`Body`]. All integers are little-endian.
+//! A file is an uncompressed [`FileHeader`] indexing one or more replays,
+//! followed by one compressed stream holding their [`Body`]s back to back.
+//! Compressing a collection as one stream lets similar games share data.
+//! All integers are little-endian.
 
 use binrw::binrw;
 
 /// Current container format version.
 pub const FORMAT_VERSION: u8 = 1;
 
-/// Uncompressed file header used to validate the decoded output.
+/// Uncompressed file header: format, compressor and an index of the replays.
 #[binrw]
 #[brw(little, magic = b"A2RC")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,15 +21,29 @@ pub struct FileHeader {
     pub flags: u8,
     /// Body compressor: 0 = zstd, 1 = xz.
     pub compression: u8,
+    #[bw(try_calc = u32::try_from(entries.len()))]
+    count: u32,
+    /// The replays, in the order their bodies appear in the stream.
+    #[br(count = count)]
+    pub entries: Vec<EntryHeader>,
+}
+
+/// Index entry for one replay in a file.
+#[binrw]
+#[brw(little)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryHeader {
+    #[bw(try_calc = u16::try_from(name.len()))]
+    name_len: u16,
+    /// File name of the replay (UTF-8, no directories); may be empty.
+    #[br(count = name_len)]
+    pub name: Vec<u8>,
     /// SHA-256 of the original replay.
     pub sha256: [u8; 32],
     /// Length of the original replay in bytes.
     pub original_len: u64,
-}
-
-impl FileHeader {
-    /// Encoded size of the header in bytes.
-    pub const SIZE: usize = 4 + 1 + 1 + 1 + 32 + 8;
+    /// Length of this replay's [`Body`] in the decompressed stream.
+    pub body_len: u64,
 }
 
 /// The transposed replay.

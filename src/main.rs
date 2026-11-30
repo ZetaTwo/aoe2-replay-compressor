@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::{self, CommandKind};
-use aoe2_replay_compressor::{Compression, Options, decode, encode, hex, read_header};
+use aoe2_replay_compressor::{
+    Compression, Options, decode_collection, encode_collection, hex, read_header,
+};
 use clap::{Parser, Subcommand};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -33,11 +35,15 @@ enum Compressor {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Re-encode and compress a replay.
+    /// Re-encode and compress one replay, or several together into one file.
+    ///
+    /// Games that share content, like the games of one series, compress much
+    /// better together.
     Encode {
-        /// Input .aoe2record file.
-        input: PathBuf,
-        /// Output file [default: <input>.a2rc].
+        /// Input .aoe2record files.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Output file [default with one input: <input>.a2rc; required with several].
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Body compressor.
@@ -56,11 +62,12 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
-    /// Decode a re-encoded replay back to the original bytes.
+    /// Decode a re-encoded file back to the original replays.
     Decode {
         /// Input .a2rc file.
         input: PathBuf,
-        /// Output file [default: <input> without .a2rc].
+        /// Output file for a single replay, or directory for several
+        /// [default: <input> without .a2rc].
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Overwrite the output if it exists.
@@ -85,7 +92,7 @@ fn main() -> Result<()> {
     init_logging(cli.verbose);
     match cli.command {
         Command::Encode {
-            input,
+            inputs,
             output,
             compressor,
             level,
@@ -93,8 +100,11 @@ fn main() -> Result<()> {
             no_inflate,
             force,
         } => {
-            let output = output.unwrap_or_else(|| append_extension(&input, "a2rc"));
-            let data = read(&input)?;
+            let output = match (output, inputs.as_slice()) {
+                (Some(output), _) => output,
+                (None, [input]) => append_extension(input, "a2rc"),
+                (None, _) => bail!("--output is required when encoding several replays"),
+            };
             let compression = match compressor {
                 Compressor::Zstd => {
                     let level = level.unwrap_or(19);
@@ -118,12 +128,17 @@ fn main() -> Result<()> {
                 compression,
                 inflate_headers: !no_inflate,
             };
-            let encoded = encode(&data, options).context("encoding")?;
+            let replays = read_replays(&inputs)?;
+            let refs: Vec<(&str, &[u8])> = replays
+                .iter()
+                .map(|(name, data)| (name.as_str(), data.as_slice()))
+                .collect();
+            let encoded = encode_collection(&refs, options).context("encoding")?;
             write(&output, &encoded, force)?;
             info!(
-                input = %input.display(),
+                replays = replays.len(),
                 output = %output.display(),
-                original = data.len(),
+                original = replays.iter().map(|(_, d)| d.len()).sum::<usize>(),
                 encoded = encoded.len(),
                 "encoded"
             );
@@ -134,9 +149,19 @@ fn main() -> Result<()> {
             force,
         } => {
             let output = output.unwrap_or_else(|| default_decode_path(&input));
-            let decoded = decode(&read(&input)?).context("decoding")?;
-            write(&output, &decoded, force)?;
-            info!(input = %input.display(), output = %output.display(), size = decoded.len(), "decoded");
+            let entries = decode_collection(&read(&input)?).context("decoding")?;
+            if let [entry] = entries.as_slice() {
+                write(&output, &entry.data, force)?;
+                info!(output = %output.display(), size = entry.data.len(), "decoded");
+            } else {
+                std::fs::create_dir_all(&output)
+                    .with_context(|| format!("creating {}", output.display()))?;
+                for (i, entry) in entries.iter().enumerate() {
+                    let path = output.join(entry_file_name(&entry.name, i)?);
+                    write(&path, &entry.data, force)?;
+                    info!(output = %path.display(), size = entry.data.len(), "decoded");
+                }
+            }
         }
         Command::Inspect { input } => inspect(&read(&input)?)?,
         Command::Bench { paths } => bench::run(&paths)?,
@@ -176,6 +201,38 @@ fn append_extension(path: &Path, ext: &str) -> PathBuf {
     name.into()
 }
 
+/// Reads the inputs, named by their file names, which must be unique.
+fn read_replays(inputs: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut seen = std::collections::HashSet::new();
+    inputs
+        .iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .with_context(|| format!("{} has no UTF-8 file name", path.display()))?;
+            if !seen.insert(name.to_owned()) {
+                bail!("two inputs are named {name}");
+            }
+            Ok((name.to_owned(), read(path)?))
+        })
+        .collect()
+}
+
+/// A safe file name for an entry: its stored name if that is a plain file
+/// name, otherwise an error; unnamed entries get a numbered name.
+fn entry_file_name(name: &str, index: usize) -> Result<String> {
+    if name.is_empty() {
+        return Ok(format!("replay-{}.aoe2record", index + 1));
+    }
+    let plain =
+        Path::new(name).file_name().is_some_and(|n| n == name) && !name.contains(['/', '\\', '\0']);
+    if !plain {
+        bail!("refusing to write entry with unsafe name {name:?}");
+    }
+    Ok(name.to_owned())
+}
+
 fn default_decode_path(input: &Path) -> PathBuf {
     if input.extension().is_some_and(|e| e == "a2rc") {
         input.with_extension("")
@@ -186,18 +243,27 @@ fn default_decode_path(input: &Path) -> PathBuf {
 
 fn inspect(data: &[u8]) -> Result<()> {
     if let Ok(header) = read_header(data) {
-        println!("re-encoded replay");
-        println!("  format version: {}", header.version);
-        println!("  flags:          {:#04x}", header.flags);
         let codec = match header.compression {
             0 => "zstd",
             1 => "xz",
             _ => "unknown",
         };
-        println!("  compression:    {codec}");
-        println!("  original size:  {}", header.original_len);
-        println!("  original sha256 {}", hex(&header.sha256));
-        println!("  encoded size:   {}", data.len());
+        let original: u64 = header.entries.iter().map(|e| e.original_len).sum();
+        println!(
+            "re-encoded file: format {}, {codec}, {} replay(s), {} bytes ({:.1}% of {original})",
+            header.version,
+            header.entries.len(),
+            data.len(),
+            100.0 * data.len() as f64 / original.max(1) as f64
+        );
+        for entry in &header.entries {
+            println!(
+                "  {:<50} {:>10} bytes  sha256 {}",
+                String::from_utf8_lossy(&entry.name),
+                entry.original_len,
+                hex(&entry.sha256)
+            );
+        }
         return Ok(());
     }
 
@@ -230,4 +296,21 @@ fn inspect(data: &[u8]) -> Result<()> {
         println!("  trailing unparsed bytes: {}", parsed.trailing.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_names_cannot_escape_the_output_directory() {
+        assert_eq!(
+            entry_file_name("g1.aoe2record", 0).unwrap(),
+            "g1.aoe2record"
+        );
+        assert_eq!(entry_file_name("", 2).unwrap(), "replay-3.aoe2record");
+        for bad in ["../x", "a/b", "/etc/passwd", "..", ".", "a\\b", "nul\0"] {
+            assert!(entry_file_name(bad, 0).is_err(), "{bad:?} accepted");
+        }
+    }
 }

@@ -81,10 +81,17 @@ User-facing documentation lives in README.md.
 
 All integers are little-endian. A blob is a `u32` length followed by the bytes.
 
-- **Uncompressed header (47 bytes):** `A2RC`, `u8` version, `u8` flags (must be 0),
-  `u8` compression (0 = zstd, 1 = xz), `[u8; 32]` SHA-256 of the original,
-  `u64` original length.
-- **Compressed body:**
+- **Uncompressed header:** `A2RC`, `u8` version, `u8` flags (must be 0), `u8`
+  compression (0 = zstd, 1 = xz), `u32` entry count. Each entry has a `u16`
+  name length and UTF-8 name (a file name, may be empty), a `[u8; 32]` SHA-256
+  of the original, a `u64` original length, and a `u64` body length.
+- **One compressed stream** follows: the entries' bodies back to back. A single
+  replay is just a collection of one. `decode` requires exactly one entry, and
+  `decode_collection` returns all of them, each verified separately. The CLI
+  rejects duplicate input names and refuses to extract names that are not plain
+  file names. All replays go through a single zstd window (128 MiB); beyond
+  that, later games no longer see the early ones.
+- **Each body:**
   - `u32` chapter count. Each chapter has `u32` header_end, `u32` next_chapter, a
     header (a `u8` tag: 0 = raw blob, 1 = plain blob + corrections blob), `u32`
     command count, and a tail blob.
@@ -165,11 +172,14 @@ read the build (u32 at null-terminator + 9 of the inflated header), and take the
 date from the Discord snowflake in the archive name:
 `((id >> 22) + 1420070400000) / 1000`.
 
-### Same-series compression
+### Same-series compression (implemented as collections)
 
 Compressing a match's 2–3 re-encoded bodies as one stream, compared with
 compressing them one by one: −20% with both zstd-19 and xz (13 games, 5
-matches). All 13 games from different matches in one stream: −31%.
+matches). All 13 games from different matches in one stream: −31%. With the
+implemented collections, `bench` on the 14 distinct testdata replays gives
+−26.5% (7.9% → 5.8% of the original size). Run `bench` without the G1b
+duplicates: identical files inflate the gain (−34% with them).
 
 ## Future work, by expected value
 

@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::END_MARKER;
-use aoe2_replay_compressor::{Compression, Options, codec, decode, encode, transpose_bytes};
+use aoe2_replay_compressor::{
+    Compression, Options, codec, decode, decode_collection, encode, encode_collection,
+    transpose_bytes,
+};
 use rayon::prelude::*;
 use tracing::{info, warn};
 
@@ -172,6 +175,7 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         .par_iter()
         .map(|f| bench_file(f))
         .collect::<Result<Vec<_>>>()?;
+    let together = bench_collection(&files)?;
 
     const Z19: usize = 1; // zstd-19 in METHODS
     const LAST: usize = VARIANTS.len() - 1;
@@ -234,7 +238,33 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         total.encode_time.as_secs_f64(),
         total.decode_time.as_secs_f64(),
     );
+    println!(
+        "encode, all files as one collection: {} bytes, {:.1}% of original ({:.1}% smaller than one by one)",
+        together,
+        pct(together, total.original),
+        100.0 - pct(together, total.encoded),
+    );
     Ok(())
+}
+
+/// Encodes all files as one collection, verifies it and returns its size.
+fn bench_collection(files: &[PathBuf]) -> Result<u64> {
+    let datas = files
+        .iter()
+        .map(|f| std::fs::read(f).with_context(|| format!("reading {}", f.display())))
+        .collect::<Result<Vec<_>>>()?;
+    let names: Vec<String> = (0..files.len()).map(|i| i.to_string()).collect();
+    let replays: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(&datas)
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    let encoded = encode_collection(&replays, Options::default())?;
+    let decoded = decode_collection(&encoded)?;
+    if decoded.iter().map(|e| &e.data).ne(datas.iter()) {
+        bail!("collection round trip mismatch");
+    }
+    Ok(encoded.len() as u64)
 }
 
 /// The last `width` characters of `name`.

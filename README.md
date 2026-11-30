@@ -29,6 +29,8 @@ cargo install --path .
 aoe2-replay-compressor encode game.aoe2record            # writes game.aoe2record.a2rc
 aoe2-replay-compressor encode -c xz game.aoe2record      # smaller, slower
 aoe2-replay-compressor decode game.aoe2record.a2rc       # writes game.aoe2record
+aoe2-replay-compressor encode g1.aoe2record g2.aoe2record g3.aoe2record -o series.a2rc
+aoe2-replay-compressor decode series.a2rc                # writes series/g1.aoe2record, ...
 aoe2-replay-compressor inspect game.aoe2record           # chapters and command counts
 aoe2-replay-compressor bench replays/                    # compare compression methods
 ```
@@ -39,7 +41,9 @@ compression level. Add `-v` for log output.
 ## Library
 
 ```rust
-use aoe2_replay_compressor::{decode, encode, Compression, Options};
+use aoe2_replay_compressor::{
+    decode, decode_collection, encode, encode_collection, Compression, Options,
+};
 
 let original = std::fs::read("game.aoe2record")?;
 
@@ -50,6 +54,12 @@ let packed_xz = encode(
 )?;
 
 assert_eq!(decode(&packed)?, original);
+
+// Several replays in one file; each is verified separately on decode.
+let series = encode_collection(&[("g1.aoe2record", &g1), ("g2.aoe2record", &g2)], Options::default())?;
+for entry in decode_collection(&series)? {
+    println!("{}: {} bytes", entry.name, entry.data.len());
+}
 ```
 
 The replay parser is public too:
@@ -82,6 +92,11 @@ original size.
 
 Encoding takes about 4 seconds per replay, most of it spent on the headers.
 Decoding takes about 0.2 seconds.
+
+Games that are compressed together share data, especially their headers. A
+three-game series in one file is about 20% smaller than three separate files,
+and 14 games from different matches together are 27% smaller. That brings the
+zstd-19 result from 7.9% to 5.8% of the original size.
 
 To reproduce, fetch the test replays (this needs access to the replay bucket)
 and run the benchmark. The script builds the tool once per step:

@@ -27,7 +27,8 @@ use sha2::{Digest, Sha256};
 use tracing::debug;
 
 pub use codec::Compression;
-use container::{Body, FORMAT_VERSION, FileHeader};
+use container::{Body, EntryHeader, FORMAT_VERSION, FileHeader};
+use rayon::prelude::*;
 
 /// Errors from encoding or decoding.
 #[derive(Debug, thiserror::Error)]
@@ -51,17 +52,24 @@ pub enum Error {
     /// The container is internally inconsistent.
     #[error("malformed container: {0}")]
     Malformed(&'static str),
+    /// [`decode`] was given a file that does not hold exactly one replay.
+    #[error("expected one replay but the file holds {0}")]
+    EntryCount(usize),
     /// The decoded replay does not have the original length.
-    #[error("decoded {actual} bytes but the original was {expected} bytes")]
+    #[error("{name:?}: decoded {actual} bytes but the original was {expected} bytes")]
     LengthMismatch {
+        /// Name of the replay.
+        name: String,
         /// Length recorded in the header.
         expected: u64,
         /// Length of the decoded output.
         actual: u64,
     },
     /// The decoded replay does not have the original hash.
-    #[error("decoded SHA-256 {actual} does not match original {expected}")]
+    #[error("{name:?}: decoded SHA-256 {actual} does not match original {expected}")]
     HashMismatch {
+        /// Name of the replay.
+        name: String,
         /// Hash recorded in the header, in hex.
         expected: String,
         /// Hash of the decoded output, in hex.
@@ -111,88 +119,170 @@ pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Er
     Ok(out.into_inner())
 }
 
-/// Re-encodes and compresses a replay.
+/// A replay in a collection: its file name and original bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// File name as stored in the container; may be empty.
+    pub name: String,
+    /// The original replay bytes.
+    pub data: Vec<u8>,
+}
+
+/// Re-encodes and compresses a single replay.
 ///
-/// Any input is accepted; parts that cannot be parsed are stored verbatim.
+/// Equivalent to [`encode_collection`] with one unnamed replay.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Binary`] if a stream exceeds 4 GiB, or [`Error::Io`] if
-/// the compressor rejects its settings.
+/// See [`encode_collection`].
 pub fn encode(original: &[u8], options: Options) -> Result<Vec<u8>, Error> {
-    let body = transpose_bytes(original, &options)?;
+    encode_collection(&[("", original)], options)
+}
+
+/// Re-encodes several replays and compresses them together in one file.
+///
+/// Games that share content, such as the games of one series, compress much
+/// better together than one by one. Any input is accepted; parts that cannot
+/// be parsed are stored verbatim. Names are stored as given.
+///
+/// # Errors
+///
+/// Returns [`Error::Binary`] if a name exceeds 65535 bytes or a stream exceeds
+/// 4 GiB, or [`Error::Io`] if the compressor rejects its settings.
+pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<Vec<u8>, Error> {
+    let bodies = replays
+        .par_iter()
+        .map(|(_, data)| transpose_bytes(data, &options))
+        .collect::<Result<Vec<_>, _>>()?;
+    let entries = replays
+        .iter()
+        .zip(&bodies)
+        .map(|((name, data), body)| EntryHeader {
+            name: name.as_bytes().to_vec(),
+            sha256: Sha256::digest(data).into(),
+            original_len: data.len() as u64,
+            body_len: body.len() as u64,
+        })
+        .collect();
     let header = FileHeader {
         version: FORMAT_VERSION,
         flags: 0,
         compression: options.compression.id(),
-        sha256: Sha256::digest(original).into(),
-        original_len: original.len() as u64,
+        entries,
     };
-    let mut out = Cursor::new(Vec::with_capacity(original.len() / 4));
+    let mut out = Cursor::new(Vec::new());
     header.write(&mut out)?;
-    let compressed = codec::compress(out.into_inner(), &body, options.compression)?;
+    let stream = bodies.concat();
+    let encoded = codec::compress(out.into_inner(), &stream, options.compression)?;
     debug!(
-        original = original.len(),
-        transposed = body.len(),
-        encoded = compressed.len(),
-        "encoded replay"
+        replays = replays.len(),
+        original = replays.iter().map(|(_, d)| d.len()).sum::<usize>(),
+        transposed = stream.len(),
+        encoded = encoded.len(),
+        "encoded"
     );
-    Ok(compressed)
+    Ok(encoded)
 }
 
 /// Reads the uncompressed header of an encoded file.
 ///
 /// # Errors
 ///
-/// Returns [`Error::BadMagic`] if `encoded` is not a re-encoded replay.
+/// Returns [`Error::BadMagic`] if `encoded` is not a re-encoded file.
 pub fn read_header(encoded: &[u8]) -> Result<FileHeader, Error> {
-    FileHeader::read(&mut Cursor::new(encoded)).map_err(|e| match e {
+    parse_header(encoded).map(|(header, _)| header)
+}
+
+/// Returns the header and the offset of the compressed stream.
+fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
+    let mut cursor = Cursor::new(encoded);
+    let header = FileHeader::read(&mut cursor).map_err(|e| match e {
         binrw::Error::BadMagic { .. } => Error::BadMagic,
         e if e.is_eof() => Error::Truncated,
         e => e.into(),
-    })
-}
-
-/// Decompresses and decodes a replay, verifying it against the stored hash.
-///
-/// # Errors
-///
-/// Returns an error if the input is not a supported container, is corrupt, or
-/// decodes to something other than the original replay.
-pub fn decode(encoded: &[u8]) -> Result<Vec<u8>, Error> {
-    let header = read_header(encoded)?;
+    })?;
     if header.version != FORMAT_VERSION {
         return Err(Error::UnsupportedVersion(header.version));
     }
     if header.flags != 0 {
         return Err(Error::UnsupportedFlags(header.flags));
     }
+    let offset = usize::try_from(cursor.position()).map_err(|_| Error::Truncated)?;
+    Ok((header, offset))
+}
 
-    let raw = codec::decompress(header.compression, &encoded[FileHeader::SIZE..])?;
+/// Decodes a file holding exactly one replay.
+///
+/// # Errors
+///
+/// Returns [`Error::EntryCount`] if the file holds more or fewer than one
+/// replay, and otherwise the errors of [`decode_collection`].
+pub fn decode(encoded: &[u8]) -> Result<Vec<u8>, Error> {
+    let entries = decode_collection(encoded)?;
+    match <[Entry; 1]>::try_from(entries) {
+        Ok([entry]) => Ok(entry.data),
+        Err(entries) => Err(Error::EntryCount(entries.len())),
+    }
+}
 
-    let body = Body::read(&mut Cursor::new(&raw)).map_err(|e| {
+/// Decodes every replay in a file, verifying each against its stored hash.
+///
+/// # Errors
+///
+/// Returns an error if the input is not a supported container, is corrupt, or
+/// any replay decodes to something other than its original.
+pub fn decode_collection(encoded: &[u8]) -> Result<Vec<Entry>, Error> {
+    let (header, offset) = parse_header(encoded)?;
+    let stream = codec::decompress(header.compression, &encoded[offset..])?;
+
+    let mut rest = stream.as_slice();
+    let mut bodies = Vec::new();
+    for entry in &header.entries {
+        let len = usize::try_from(entry.body_len).map_err(|_| Error::Truncated)?;
+        let (body, tail) = rest.split_at_checked(len).ok_or(Error::Truncated)?;
+        bodies.push(body);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(Error::Malformed("data after the last replay"));
+    }
+
+    header
+        .entries
+        .par_iter()
+        .zip(bodies)
+        .map(|(entry, body)| decode_entry(entry, body))
+        .collect()
+}
+
+fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
+    let name = String::from_utf8(entry.name.clone())
+        .map_err(|_| Error::Malformed("replay name is not UTF-8"))?;
+    let body = Body::read(&mut Cursor::new(body)).map_err(|e| {
         if e.is_eof() {
             Error::Truncated
         } else {
             e.into()
         }
     })?;
-    let decoded = transpose::untranspose(&body)?;
+    let data = transpose::untranspose(&body)?;
 
-    if decoded.len() as u64 != header.original_len {
+    if data.len() as u64 != entry.original_len {
         return Err(Error::LengthMismatch {
-            expected: header.original_len,
-            actual: decoded.len() as u64,
+            name,
+            expected: entry.original_len,
+            actual: data.len() as u64,
         });
     }
-    let actual: [u8; 32] = Sha256::digest(&decoded).into();
-    if actual != header.sha256 {
+    let actual: [u8; 32] = Sha256::digest(&data).into();
+    if actual != entry.sha256 {
         return Err(Error::HashMismatch {
-            expected: hex(&header.sha256),
+            name,
+            expected: hex(&entry.sha256),
             actual: hex(&actual),
         });
     }
-    Ok(decoded)
+    Ok(Entry { name, data })
 }
 
 /// Lowercase hex encoding.
@@ -236,11 +326,66 @@ mod tests {
         assert_eq!(decode(&encoded).unwrap(), file);
     }
 
+    /// Re-writes the header of `encoded` after applying `change`.
+    fn edit_header(encoded: &[u8], change: impl FnOnce(&mut FileHeader)) -> Vec<u8> {
+        let (mut header, offset) = parse_header(encoded).unwrap();
+        change(&mut header);
+        let mut out = Cursor::new(Vec::new());
+        header.write(&mut out).unwrap();
+        let mut out = out.into_inner();
+        out.extend_from_slice(&encoded[offset..]);
+        out
+    }
+
     #[test]
     fn detects_hash_mismatch() {
-        let mut encoded = encode(&sample(), Options::default()).unwrap();
-        encoded[7] ^= 0xFF; // first byte of the stored hash
+        let encoded = encode(&sample(), Options::default()).unwrap();
+        let encoded = edit_header(&encoded, |h| h.entries[0].sha256[0] ^= 0xFF);
         assert!(matches!(decode(&encoded), Err(Error::HashMismatch { .. })));
+    }
+
+    #[test]
+    fn collection_round_trips_with_names() {
+        let a = sample();
+        let b = build_replay(&[(b"other", all_kinds())]);
+        let replays: [(&str, &[u8]); 3] =
+            [("g1.aoe2record", &a), ("g2.aoe2record", &b), ("", b"raw")];
+        let encoded = encode_collection(&replays, Options::default()).unwrap();
+
+        let header = read_header(&encoded).unwrap();
+        assert_eq!(header.entries.len(), 3);
+        assert_eq!(header.entries[1].name, b"g2.aoe2record");
+
+        let decoded = decode_collection(&encoded).unwrap();
+        let expected: Vec<_> = replays
+            .iter()
+            .map(|(name, data)| Entry {
+                name: (*name).into(),
+                data: data.to_vec(),
+            })
+            .collect();
+        assert_eq!(decoded, expected);
+        assert!(matches!(decode(&encoded), Err(Error::EntryCount(3))));
+    }
+
+    #[test]
+    fn empty_collection_round_trips() {
+        let encoded = encode_collection(&[], Options::default()).unwrap();
+        assert!(decode_collection(&encoded).unwrap().is_empty());
+        assert!(matches!(decode(&encoded), Err(Error::EntryCount(0))));
+    }
+
+    #[test]
+    fn rejects_inconsistent_body_lengths() {
+        let replays: [(&str, &[u8]); 2] = [("a", b"one"), ("b", b"two")];
+        let encoded = encode_collection(&replays, Options::default()).unwrap();
+        let shorter = edit_header(&encoded, |h| h.entries[1].body_len -= 1);
+        assert!(matches!(
+            decode_collection(&shorter),
+            Err(Error::Malformed("data after the last replay"))
+        ));
+        let longer = edit_header(&encoded, |h| h.entries[1].body_len += 1);
+        assert!(matches!(decode_collection(&longer), Err(Error::Truncated)));
     }
 
     #[test]

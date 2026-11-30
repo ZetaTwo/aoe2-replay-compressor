@@ -5,7 +5,9 @@ use std::path::Path;
 use aoe2_replay_compressor::container::StoredHeader;
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::transpose::transpose;
-use aoe2_replay_compressor::{Compression, Options, decode, encode};
+use aoe2_replay_compressor::{
+    Compression, Entry, Options, decode, decode_collection, encode, encode_collection,
+};
 
 #[test]
 fn corpus_round_trips_losslessly() {
@@ -15,6 +17,7 @@ fn corpus_round_trips_losslessly() {
         return;
     };
     let mut checked = 0;
+    let mut all = Vec::new();
     for entry in entries {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "aoe2record") {
@@ -86,6 +89,22 @@ fn corpus_round_trips_losslessly() {
         let encoded = encode(&data, options).unwrap();
         assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());
         checked += 1;
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        all.push(Entry { name, data });
     }
-    eprintln!("round-tripped {checked} replays");
+
+    let refs: Vec<(&str, &[u8])> = all
+        .iter()
+        .map(|e| (e.name.as_str(), e.data.as_slice()))
+        .collect();
+    let options = Options {
+        compression: Compression::Zstd {
+            level: 3,
+            long_window: true,
+        },
+        ..Options::default()
+    };
+    let encoded = encode_collection(&refs, options).unwrap();
+    assert_eq!(decode_collection(&encoded).unwrap(), all);
+    eprintln!("round-tripped {checked} replays, one by one and as one collection");
 }
