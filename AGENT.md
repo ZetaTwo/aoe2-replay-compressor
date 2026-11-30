@@ -32,6 +32,24 @@ User-facing documentation lives in README.md.
   before implementing them in Rust. This is how all the numbers below were
   obtained.
 
+## Releasing
+
+- Bump `version` in Cargo.toml, commit, then push a matching tag:
+  `git tag v0.1.1 && git push origin v0.1.1`. `.github/workflows/release.yml`
+  checks the tag matches the version, runs the tests, publishes to crates.io
+  and creates a GitHub release with generated notes. If the version is already
+  on crates.io, it skips publishing and still creates the release.
+- Publishing uses crates.io trusted publishing, not a stored token. One-time
+  setup:
+  1. Publish 0.1.0 manually with `cargo publish`, because trusted publishing can
+     only be configured for an existing crate.
+  2. On crates.io, open the crate's Settings → Trusted Publishing and add
+     GitHub with the repository `ZetaTwo/aoe2-replay-compressor`, the workflow
+     `release.yml` and the environment `release`.
+  3. On GitHub, create the `release` environment (Settings → Environments),
+     optionally with required reviewers or a `v*` tag rule.
+  4. Push `v0.1.0`. The workflow skips the publish and creates the release.
+
 ## Replay format
 
 - The authoritative source for command layouts is aoe2rec PR #23
