@@ -9,7 +9,11 @@ User-facing documentation lives in README.md.
   real replay in `testdata/`. It also asserts that every command parses and
   re-serializes exactly, that every header inflates, and that streams which
   support delta transforms get one. It is skipped if `testdata/` is missing.
-- `cargo clippy --all-targets` and `cargo fmt --check` must stay clean.
+- `cargo clippy --all-targets` and `cargo fmt --check` must stay clean. Lints are
+  configured in `Cargo.toml` (`missing_docs`, `unsafe_code = "forbid"`, the
+  default clippy groups). README.md is the crate documentation
+  (`#![doc = include_str!]`), so its `rust` examples are compiled as doctests and
+  must build. `rust-version` is 1.89, the minimum preflate-rs needs.
 - **Features:** `transpose` and `delta` (`delta` implies `transpose`), both on by
   default. They only gate *encoding*: without `transpose`, each chapter's commands
   go untouched into its `tail` blob (same container format). Decoding is never
@@ -135,6 +139,11 @@ multi-chapter sample.
   - xz settings for 4-byte data (`lc=0,lp=2,pb=2`): +1.7%, because the body is
     mostly unaligned header bytes. The best setting tried, `lc=4,pb=0`, gains
     only 0.6%.
+  - Release profile with `lto = "fat"` and `codegen-units = 1`: no measurable
+    change. On the 10 MB multi-chapter replay, single-threaded, encoding took
+    4.6–5.2 s and decoding about 0.47 s with or without it, because the time is
+    spent in preflate and zstd. It only makes the binary smaller (4.6 → 3.7
+    MB), so there is no release profile.
   - LEB128 varints instead of u32: for action lengths and `world_time`
     deltas, and in place of byte planes for the viewlock and checksum delta
     columns. Per stream it changes size by −2.4% to +2.6%. Net over the corpus:

@@ -1,17 +1,4 @@
-//! Lossless re-encoding of Age of Empires II: DE replays for better compression.
-//!
-//! A replay is a list of chapters, each a compressed header followed by
-//! commands. [`encode`] inflates the headers (recreating their exact deflate
-//! bytes on decode via preflate), groups the commands by type so similar data
-//! sits together, and compresses the result with zstd or xz. [`decode`]
-//! reverses this and checks the output against the SHA-256 of the original.
-//!
-//! # Features
-//!
-//! - `transpose` (default): group commands by type into separate streams.
-//! - `delta` (default, implies `transpose`): delta-encode those streams.
-//!
-//! They only affect encoding; every build decodes every file.
+#![doc = include_str!("../README.md")]
 
 pub mod codec;
 pub mod commands;

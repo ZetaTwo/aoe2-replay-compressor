@@ -41,38 +41,50 @@ compression level. Add `-v` for log output.
 
 ## Library
 
-```rust
+```rust,no_run
 use aoe2_replay_compressor::{
-    decode, decode_collection, encode, encode_collection, Compression, Options,
+    Compression, Options, decode, decode_collection, encode, encode_collection,
 };
 
-let original = std::fs::read("game.aoe2record")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let original = std::fs::read("game.aoe2record")?;
 
-let packed = encode(&original, Options::default())?;
-let packed_xz = encode(
-    &original,
-    Options { compression: Compression::Xz { level: 9 }, ..Options::default() },
-)?;
+    let packed = encode(&original, Options::default())?;
+    let packed_xz = encode(
+        &original,
+        Options { compression: Compression::Xz { level: 9 }, ..Options::default() },
+    )?;
+    assert_eq!(decode(&packed)?, original);
+    assert_eq!(decode(&packed_xz)?, original);
 
-assert_eq!(decode(&packed)?, original);
-
-// Several replays in one file; each is verified separately on decode.
-let series = encode_collection(&[("g1.aoe2record", &g1), ("g2.aoe2record", &g2)], Options::default())?;
-for entry in decode_collection(&series)? {
-    println!("{}: {} bytes", entry.name, entry.data.len());
+    // Several replays in one file; each is verified separately on decode.
+    let g1 = std::fs::read("g1.aoe2record")?;
+    let g2 = std::fs::read("g2.aoe2record")?;
+    let series = encode_collection(
+        &[("g1.aoe2record", &g1), ("g2.aoe2record", &g2)],
+        Options::default(),
+    )?;
+    for entry in decode_collection(&series)? {
+        println!("{}: {} bytes", entry.name, entry.data.len());
+    }
+    Ok(())
 }
 ```
 
 The replay parser is public too:
 
-```rust
+```rust,no_run
 use aoe2_replay_compressor::{commands::ParsedCommand, replay};
 
-let replay = replay::parse(&original);
-for command in replay.chapters.iter().flat_map(|c| &c.commands) {
-    if let ParsedCommand::Viewlock(v) = command.parse()? {
-        println!("camera at {}, {}", v.x, v.y);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = std::fs::read("game.aoe2record")?;
+    let replay = replay::parse(&data);
+    for command in replay.chapters.iter().flat_map(|c| &c.commands) {
+        if let ParsedCommand::Viewlock(v) = command.parse()? {
+            println!("camera at {}, {}", v.x, v.y);
+        }
     }
+    Ok(())
 }
 ```
 
@@ -133,6 +145,6 @@ The replay format is based on [aoe2rec](https://github.com/aoe2ct/aoe2rec).
 
 Copyright 2026 Carl Svensson
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0); see `LICENSE`.
 
 [preflate-rs]: https://crates.io/crates/preflate-rs
