@@ -45,7 +45,7 @@ fn corpus_round_trips_losslessly() {
             );
         }
 
-        let body = transpose(&parsed, true);
+        let body = transpose(&parsed, &Options::default());
         for chapter in &body.chapters {
             assert!(
                 matches!(chapter.header, StoredHeader::Inflated { .. }),
@@ -54,10 +54,18 @@ fn corpus_round_trips_losslessly() {
             );
         }
 
+        assert!(
+            body.streams
+                .iter()
+                .all(|s| s.transform != 0 || !matches!(s.kind, 0..=3)),
+            "{}: a delta-capable stream was stored raw",
+            path.display()
+        );
+
         let options = Options {
             level: 3,
             long_window: false,
-            inflate_headers: true,
+            ..Options::default()
         };
         let encoded = encode(&data, options).unwrap();
         assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());

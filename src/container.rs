@@ -91,6 +91,8 @@ pub enum StoredHeader {
 pub struct Stream {
     /// The kind byte, as in the type stream.
     pub kind: u8,
+    /// How `data` is transformed (see `delta::Transform`).
+    pub transform: u8,
     /// Concatenated payloads.
     pub data: Blob,
 }

@@ -7,6 +7,7 @@
 //! output against the SHA-256 of the original.
 
 pub mod container;
+pub mod delta;
 pub mod header;
 pub mod replay;
 pub mod transpose;
@@ -75,6 +76,8 @@ pub struct Options {
     pub long_window: bool,
     /// Store chapter headers inflated (via preflate) where that is lossless.
     pub inflate_headers: bool,
+    /// Delta-encode and column-split payload streams.
+    pub delta_streams: bool,
 }
 
 impl Default for Options {
@@ -83,6 +86,7 @@ impl Default for Options {
             level: 19,
             long_window: true,
             inflate_headers: true,
+            delta_streams: true,
         }
     }
 }
@@ -100,8 +104,8 @@ const MAX_BODY_LEN: u64 = 4 << 30;
 /// # Errors
 ///
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB.
-pub fn transpose_bytes(original: &[u8], inflate_headers: bool) -> Result<Vec<u8>, Error> {
-    let body = transpose::transpose(&replay::parse(original), inflate_headers);
+pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
+    let body = transpose::transpose(&replay::parse(original), options);
     let mut out = Cursor::new(Vec::with_capacity(original.len()));
     body.write(&mut out)?;
     Ok(out.into_inner())
@@ -116,7 +120,7 @@ pub fn transpose_bytes(original: &[u8], inflate_headers: bool) -> Result<Vec<u8>
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB, or [`Error::Io`] if
 /// zstd rejects the options.
 pub fn encode(original: &[u8], options: Options) -> Result<Vec<u8>, Error> {
-    let body = transpose_bytes(original, options.inflate_headers)?;
+    let body = transpose_bytes(original, &options)?;
     let header = FileHeader {
         version: FORMAT_VERSION,
         flags: 0,
@@ -262,7 +266,7 @@ mod tests {
             Options {
                 level: 3,
                 long_window: false,
-                inflate_headers: true,
+                ..Options::default()
             },
         )
         .unwrap();

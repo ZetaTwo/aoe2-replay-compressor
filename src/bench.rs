@@ -48,7 +48,7 @@ const METHODS: [(&str, Method); 4] = [
 ];
 
 /// What is fed to the compressors.
-const VARIANTS: [&str; 3] = ["plain", "transposed", "+preflate"];
+const VARIANTS: [&str; 4] = ["plain", "transposed", "+preflate", "+delta"];
 
 impl Method {
     fn compress(self, data: &[u8]) -> Result<usize> {
@@ -110,10 +110,16 @@ fn bench_file(path: &Path) -> Result<FileResult> {
         bail!("round trip mismatch for {}", path.display());
     }
     let decode_time = start.elapsed();
+    let layout = |inflate_headers, delta_streams| Options {
+        inflate_headers,
+        delta_streams,
+        ..Options::default()
+    };
     let inputs = [
         data.clone(),
-        transpose_bytes(&data, false)?,
-        transpose_bytes(&data, true)?,
+        transpose_bytes(&data, &layout(false, false))?,
+        transpose_bytes(&data, &layout(true, false))?,
+        transpose_bytes(&data, &layout(true, true))?,
     ];
 
     let mut result = FileResult {
@@ -197,23 +203,21 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
 
     const Z19: usize = 1; // zstd-19 in METHODS
+    const LAST: usize = VARIANTS.len() - 1;
     println!("zstd-19 per file:");
-    println!(
-        "{:<48} {:>10} {:>10} {:>11} {:>10} {:>7}",
-        "file", "original", "plain", "transposed", "+preflate", "gain"
-    );
+    print!("{:<48} {:>10}", "file", "original");
+    for v in VARIANTS {
+        print!(" {v:>11}");
+    }
+    println!(" {:>7}", "gain");
     let mut total = FileResult::default();
     for r in &results {
-        let [p, t, f] = [0, 1, 2].map(|v| r.grid[v][Z19].bytes);
-        println!(
-            "{:<48} {:>10} {:>10} {:>11} {:>10} {:>6.1}%",
-            short_name(&r.name, 48),
-            r.original,
-            p,
-            t,
-            f,
-            100.0 - pct(f, p),
-        );
+        print!("{:<48} {:>10}", short_name(&r.name, 48), r.original);
+        for row in &r.grid {
+            print!(" {:>11}", row[Z19].bytes);
+        }
+        let (first, last) = (r.grid[0][Z19].bytes, r.grid[LAST][Z19].bytes);
+        println!(" {:>6.1}%", 100.0 - pct(last, first));
         total.original += r.original;
         total.encoded += r.encoded;
         total.encode_time += r.encode_time;
@@ -249,11 +253,11 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         }
         println!(
             " {:>7.1}%",
-            100.0 - pct(total.grid[2][m].bytes, total.grid[0][m].bytes)
+            100.0 - pct(total.grid[LAST][m].bytes, total.grid[0][m].bytes)
         );
     }
     println!(
-        "encode (zstd-19-long + preflate): {} bytes, {:.1}% of original; encode {:.1}s, decode {:.1}s CPU",
+        "encode (zstd-19-long, all transforms): {} bytes, {:.1}% of original; encode {:.1}s, decode {:.1}s CPU",
         total.encoded,
         pct(total.encoded, total.original),
         total.encode_time.as_secs_f64(),

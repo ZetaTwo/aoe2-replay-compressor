@@ -4,18 +4,17 @@ use rayon::prelude::*;
 
 use crate::container::{Body, ChapterMeta, StoredHeader, Stream};
 use crate::replay::{CommandKind, END_MARKER, Replay};
-use crate::{Error, header};
+use crate::{Error, Options, delta, header};
 
 /// Splits the replay's commands into a type stream plus one payload stream per kind.
 ///
-/// With `inflate_headers`, chapter headers are inflated with preflate where
-/// that is lossless; otherwise they are kept as raw deflate.
-pub fn transpose(replay: &Replay<'_>, inflate_headers: bool) -> Body {
+/// Chapter headers are inflated and streams delta-encoded as `options` say.
+pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
     let headers: Vec<StoredHeader> = replay
         .chapters
         .par_iter()
         .map(|c| {
-            if inflate_headers {
+            if options.inflate_headers {
                 header::store(c.zheader)
             } else {
                 StoredHeader::Raw(c.zheader.into())
@@ -47,9 +46,17 @@ pub fn transpose(replay: &Replay<'_>, inflate_headers: bool) -> Body {
         .into_iter()
         .zip(streams)
         .filter(|(_, data)| !data.is_empty())
-        .map(|(kind, data)| Stream {
-            kind: kind.to_byte(),
-            data: data.into(),
+        .map(|(kind, data)| {
+            let (transform, data) = if options.delta_streams {
+                delta::forward(kind, &data)
+            } else {
+                (delta::Transform::Raw, data)
+            };
+            Stream {
+                kind: kind.to_byte(),
+                transform: transform as u8,
+                data: data.into(),
+            }
         })
         .collect();
 
@@ -68,12 +75,15 @@ pub fn transpose(replay: &Replay<'_>, inflate_headers: bool) -> Body {
 /// Returns [`Error::Malformed`] or [`Error::Truncated`] if the streams are
 /// inconsistent with each other.
 pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
-    let mut streams: [&[u8]; CommandKind::ALL.len()] = [&[]; CommandKind::ALL.len()];
+    let mut decoded: [Vec<u8>; CommandKind::ALL.len()] = Default::default();
     for stream in &body.streams {
         let kind =
             CommandKind::from_byte(stream.kind).ok_or(Error::Malformed("unknown stream kind"))?;
-        streams[kind.index()] = &stream.data.bytes;
+        let transform = delta::Transform::from_byte(stream.transform)
+            .ok_or(Error::Malformed("unknown stream transform"))?;
+        decoded[kind.index()] = delta::inverse(kind, transform, &stream.data.bytes)?;
     }
+    let mut streams: [&[u8]; CommandKind::ALL.len()] = decoded.each_ref().map(Vec::as_slice);
 
     let headers = body
         .chapters
@@ -133,13 +143,32 @@ mod tests {
     use super::*;
     use crate::replay::{self, tests::*};
 
+    const RAW: Options = Options {
+        level: 3,
+        long_window: false,
+        inflate_headers: false,
+        delta_streams: false,
+    };
+
+    #[test]
+    fn round_trips_with_delta_streams() {
+        let file = build_replay(&[(b"h", all_kinds().repeat(3))]);
+        let options = Options {
+            delta_streams: true,
+            ..RAW
+        };
+        let body = transpose(&replay::parse(&file), &options);
+        assert!(body.streams.iter().any(|s| s.transform != 0));
+        assert_eq!(untranspose(&body).unwrap(), file);
+    }
+
     #[test]
     fn round_trips_all_kinds_over_chapters() {
         let file = build_replay(&[
             (b"first", [chat(b"hi"), action(&[1, 2], 9)].concat()),
             (b"second", all_kinds()),
         ]);
-        let body = transpose(&replay::parse(&file), false);
+        let body = transpose(&replay::parse(&file), &RAW);
         assert_eq!(body.types.bytes.len(), 10);
         assert_eq!(untranspose(&body).unwrap(), file);
     }
@@ -149,11 +178,11 @@ mod tests {
         let mut file = build_replay(&[(b"h", [chat(b"x"), vec![9, 9, 9]].concat())]);
         let parsed = replay::parse(&file);
         assert_eq!(parsed.chapters[0].tail, [9, 9, 9]);
-        assert_eq!(untranspose(&transpose(&parsed, false)).unwrap(), file);
+        assert_eq!(untranspose(&transpose(&parsed, &RAW)).unwrap(), file);
 
         file.truncate(3);
         assert_eq!(
-            untranspose(&transpose(&replay::parse(&file), false)).unwrap(),
+            untranspose(&transpose(&replay::parse(&file), &RAW)).unwrap(),
             file
         );
     }
@@ -161,11 +190,11 @@ mod tests {
     #[test]
     fn rejects_inconsistent_streams() {
         let file = build_replay(&[(b"h", all_kinds())]);
-        let mut body = transpose(&replay::parse(&file), false);
+        let mut body = transpose(&replay::parse(&file), &RAW);
         body.types.bytes.push(CommandKind::Sync.to_byte());
         assert!(untranspose(&body).is_err());
 
-        let mut body = transpose(&replay::parse(&file), false);
+        let mut body = transpose(&replay::parse(&file), &RAW);
         body.streams[0].data.bytes.push(0);
         assert!(matches!(
             untranspose(&body),
