@@ -38,7 +38,7 @@ User-facing documentation lives in README.md.
 ## Releasing
 
 - Bump `version` in Cargo.toml, commit, then push a matching tag:
-  `git tag v0.1.1 && git push origin v0.1.1`. `.github/workflows/release.yml`
+  `git tag v0.2.0 && git push origin v0.2.0`. `.github/workflows/release.yml`
   first runs the whole CI workflow (`ci.yml`, via `workflow_call`) on the
   tagged commit. Only if every CI job passes does it check that the tag matches
   the version, publish to crates.io and create a GitHub release with
@@ -118,8 +118,8 @@ User-facing documentation lives in README.md.
   exactly that much is read. Bodies are capped at 4 GiB for both backends. The
   body can be much larger than the original, because inflated headers are about
   8× their deflate size, so the cap must not be derived from `original_len`.
-- **Format version** is 1, released as unstable in 0.1.x. The README promises
-  that 0.1.x reads 0.1.x files. The plan is to freeze v1 soon. After that, any
+- **Format version** is 1, released as unstable in 0.x. The README promises
+  that 0.2.x reads 0.2.x files (0.2 also reads 0.1 files). The plan is to freeze v1 soon. After that, any
   layout change bumps `FORMAT_VERSION`, and the decoder must keep reading old
   versions.
 - **Golden fixtures:** `tests/golden.rs` checks that the committed files in

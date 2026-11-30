@@ -109,7 +109,7 @@ library alone.
 ## File format stability
 
 The `.a2rc` format is not stable yet. During 0.x, files may need the same minor
-version of this crate to decode (0.1.x for files written by 0.1.x). Keep the
+version of this crate to decode (0.2.x for files written by 0.2.x). Keep the
 original replays if you need long-term storage. The aim is to freeze format
 version 1 soon. After that, new releases will always decode files written by
 older ones.
