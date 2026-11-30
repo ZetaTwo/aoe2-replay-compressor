@@ -39,8 +39,10 @@ User-facing documentation lives in README.md.
 
 - Bump `version` in Cargo.toml, commit, then push a matching tag:
   `git tag v0.1.1 && git push origin v0.1.1`. `.github/workflows/release.yml`
-  checks the tag matches the version, runs the tests, publishes to crates.io
-  and creates a GitHub release with generated notes. If the version is already
+  first runs the whole CI workflow (`ci.yml`, via `workflow_call`) on the
+  tagged commit. Only if every CI job passes does it check that the tag matches
+  the version, publish to crates.io and create a GitHub release with
+  generated notes. If the version is already
   on crates.io, it skips publishing and still creates the release.
 - Publishing uses crates.io trusted publishing, not a stored token. One-time
   setup:
