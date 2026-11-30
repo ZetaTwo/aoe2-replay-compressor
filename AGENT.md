@@ -1,0 +1,130 @@
+# Notes for agents working on this repository
+
+Background, decisions and research results that are not obvious from the code.
+User-facing documentation lives in README.md.
+
+## Workflow
+
+- `cargo test --release`: unit tests plus `tests/corpus.rs`, which round-trips every
+  real replay in `testdata/`. It also asserts that every command parses and
+  re-serializes exactly, that every header inflates, and that streams which
+  support delta transforms get one. It is skipped if `testdata/` is missing.
+- `cargo clippy --all-targets` and `cargo fmt --check` must stay clean.
+- `scripts/fetch-testdata.sh [count] [gs-prefix]` fills `testdata/` (gitignored)
+  from `gs://aoe2-tournament-replays/tcc3/` by default, plus aoe2rec's 9-chapter
+  sample `Fallingstar_vs_Eden_multichapter.aoe2record`.
+- `cargo run --release -- bench testdata` prints the benchmark tables in the README.
+  It takes about 2–3 minutes on 8 cores.
+- Explore new transforms with a throwaway Python script (zstd CLI, `python3 -I`)
+  before implementing them in Rust. This is how all the numbers below were
+  obtained.
+
+## Replay format
+
+- The authoritative source for command layouts is aoe2rec PR #23
+  (https://github.com/aoe2ct/aoe2rec/pull/23), specifically `patterns/aoe2record.bt`
+  on its branch. aoe2rec `main` is outdated: its PostGame is parsed backwards from
+  the end, and it folds the checksum into Sync. The PR's Rust `PostGame` reads
+  `num_leaderboards` twice, which is a bug; the `.bt` file is correct.
+- The command type is a **u32**, not a u8. Types are 0–6. The end marker
+  `CE A4 59 B1 05 DB 7B 43` is a separate 8-byte pseudo-command (type byte `0xFF`
+  in our type stream).
+- Payloads after the type word:
+  - 0 Checksum: 356 bytes. A u32 (always 0), then 8 player slots of 11 u32 each;
+    index 7 of a slot looks like the player number.
+  - 1 Action: `u32 len`, the body (`len` bytes), `u32 world_time`. The body starts
+    with the action type byte and the player id.
+  - 2 Sync: one u32, `time_increment`.
+  - 3 Viewlock: `f32 x`, `f32 y`, `u32 player_id`.
+  - 4 Chat: `u32` padding (`0xFFFFFFFF`), `u32 len`, JSON text.
+  - 5 PreGame: seven u32.
+  - 6 PostGame: `u32 game_length`, `unknown1`, `unknown2`, `count`; then `count`
+    leaderboards of {`u32 id`, `[u8; 2]`, `u32 n`, `n` × (i32, i32, i32)}; then
+    `[u32; 4]`.
+- Chapter layout: `u32 header_end` (absolute offset), `u32 next_chapter` (absolute,
+  0 = last chapter), the raw-deflate header in `[start+8, header_end)`, then the
+  commands up to `next_chapter` or the end of the file.
+- **Fake replays:** files produced by the user's `../aoe2-replay-packer` are
+  padded and end with `DUMMYREC` instead of the end marker. Exclude them from test
+  and benchmark data. The fetch script, the bench and the corpus test all check
+  the last 8 bytes.
+- In the tournament archives, the G1a and G1b files are identical copies. Exclude
+  G1b when measuring, to avoid double-counting.
+
+## Design decisions
+
+- **Framing never allocates from untrusted lengths.** binrw's `Vec<u8>` with
+  `count` calls `reserve_exact(len)` up front, so a garbage length could request
+  4 GB. Framing in `replay.rs` uses skip-only `*Frame` structs. The typed structs
+  in `commands.rs` are only applied to payload slices that are already bounded.
+- **Never fail on input.** Unknown types, unframeable commands or non-replay files
+  become a chapter `tail` or the body's `trailing` bytes, and are stored verbatim.
+- **Headers:** preflate's own verification is turned off; `header::inflate`
+  recreates the stream and compares it itself, falling back to the raw bytes. A
+  header with data after its deflate stream is also stored raw.
+- **Decompression bounds:** zstd frames must declare their content size, and
+  exactly that much is read. Bodies are capped at 4 GiB for both backends. The
+  body can be much larger than the original, because inflated headers are about
+  8× their deflate size, so the cap must not be derived from `original_len`.
+- **Format version** is still 1. The format was changed in place several times
+  before any release. Once files exist in the wild, bump `FORMAT_VERSION` for any
+  layout change.
+
+### Container format (version 1)
+
+All integers are little-endian. A blob is a `u32` length followed by the bytes.
+
+- **Uncompressed header (47 bytes):** `A2RC`, `u8` version, `u8` flags (must be 0),
+  `u8` compression (0 = zstd, 1 = xz), `[u8; 32]` SHA-256 of the original,
+  `u64` original length.
+- **Compressed body:**
+  - `u32` chapter count. Each chapter has `u32` header_end, `u32` next_chapter, a
+    header (a `u8` tag: 0 = raw blob, 1 = plain blob + corrections blob), `u32`
+    command count, and a tail blob.
+  - The trailing-bytes blob.
+  - The type-stream blob.
+  - `u8` stream count. Each stream has a `u8` kind, a `u8` transform (0 raw,
+    1 columns, 2 action time column) and a data blob.
+
+## Research results
+
+Measured with zstd-19 unless noted, on 15 TCC3 replays (G1b excluded) plus the
+multi-chapter sample.
+
+- **Where the bytes are.** A deflated header is about 20% of a raw replay but
+  close to 90% of a zstd-compressed replay. Inflated, a header is 3.7–7 MB and
+  compresses to 130–230 KB. A replay's command stream compresses to 60–180 KB.
+- Plain zlib at levels 1–9 does not reproduce the game's deflate bytes, hence
+  preflate.
+- **Stream transforms** (sizes summed over the corpus):
+
+  | Stream | Raw | Zigzag delta + byte planes |
+  |---|---|---|
+  | Viewlock | 931 KB | 713 KB |
+  | Checksum | 142 KB | 87 KB |
+  | Action, `world_time` as a separate delta column | 351 KB | 290 KB |
+
+  For Sync, byte planes without delta are best; delta makes it worse. Of the
+  delta variants, plain subtraction beat XOR.
+- **Tried and rejected** (no gain, or not worth the complexity):
+  - Field-aware checksum ordering (the same field from all 8 player slots next to
+    each other): 87.0 KB vs 86.8 KB.
+  - Chat column split: 5.37 KB vs 5.32 KB raw.
+  - Splitting actions by action type, with type and length columns: 0.4–3% worse
+    with zstd, and no better with xz.
+  - Per action type, transposing the common prefix bytes into byte columns:
+    −5.7% on the action stream, only about 0.3% of total output. The user chose
+    to leave it out.
+- **xz -9e** is about 10% smaller than zstd-19 on the re-encoded body, roughly 4×
+  slower to encode, and about as fast to decode. zstd stays the default.
+
+## Future work, by expected value
+
+1. **A reference header per game version.** Compressing one game's inflated
+   header with another game's header as a zstd reference (`--patch-from`) gave
+   201 KB → 102 KB in a quick test. This could cut total output by roughly a
+   third. It needs versioned reference files and a format change, since the
+   decoder must have the same reference.
+2. **Parsing the header** (map tiles, player data) for column-wise encoding.
+3. **Parsing action bodies** per action type. The user explicitly kept action
+   bodies opaque so far.
