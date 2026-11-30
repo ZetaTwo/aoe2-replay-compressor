@@ -172,8 +172,10 @@ Measured with zstd-19 unless noted, on 15 TCC3 replays (G1b excluded) plus the
 multi-chapter sample.
 
 - **Per step** (zstd-19 totals, all 16 files): plain 21.7% → headers
-  decompressed 9.0% → + grouped by type 8.6% → + delta 8.0%. For xz -9e: 21.4% →
-  8.0% → 7.6% → 7.2%.
+  decompressed 9.0% → + grouped by type 8.6% → + delta 8.0% → redeflate
+  instead of preflate 6.8%. For xz -9e: 21.4% → 8.0% → 7.6% → 7.2% → 5.9%.
+  `scripts/bench-steps.sh` runs the redeflate column with the default build
+  and `--headers redeflate`.
 - **Where the bytes are.** A deflated header is about 20% of a raw replay but
   close to 90% of a zstd-compressed replay. Inflated, a header is 3.7–7 MB and
   compresses to 130–230 KB. A replay's command stream compresses to 60–180 KB.
@@ -279,6 +281,21 @@ replay parsed fully and every header inflated losslessly.
 
 The plain zstd-19 baseline here is 14.9%, lower than the 21.7% on the 16-file
 sample, so compare ratios within the same data set.
+
+The same data with `--headers redeflate` (same 1,354 replays, all verified by
+content hash; 22 minutes wall, 2.3 CPU-hours on 8 cores, 1.9 GB peak RSS):
+
+| Games per series | One by one | As one collection | Gain |
+|---|---|---|---|
+| 2 | 5.9% | 4.7% | −19.6% |
+| 3 | 5.7% | 4.2% | −25.6% |
+| 4 | 6.1% | 4.1% | −33.2% |
+| 5+ | 6.1% | 3.9% | −35.3% |
+| all | 5.8% (377 MB) | 4.3% (281 MB) | −25.5% |
+
+Against exact mode: −12% one by one (428 → 377 MB), −15% as series
+(331 → 281 MB). That is less than the 16-file sample's −16%/−22%, so use
+the tournament numbers when quoting the gain.
 
 ## Future work, by expected value
 
