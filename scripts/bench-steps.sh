@@ -12,8 +12,8 @@ trap 'rm -rf "$OUT"' EXIT
 
 STEPS=(preflate transpose delta)
 declare -A FEATURES=(
-    [preflate]="--no-default-features"
-    [transpose]="--no-default-features --features transpose"
+    [preflate]="--no-default-features --features cli"
+    [transpose]="--no-default-features --features cli,transpose"
     [delta]=""
 )
 

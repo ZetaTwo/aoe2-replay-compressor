@@ -14,7 +14,9 @@ User-facing documentation lives in README.md.
   default clippy groups). README.md is the crate documentation
   (`#![doc = include_str!]`), so its `rust` examples are compiled as doctests and
   must build. `rust-version` is 1.89, the minimum preflate-rs needs.
-- **Features:** `transpose` and `delta` (`delta` implies `transpose`), both on by
+- **Features:** `cli` (default) enables the binary and its dependencies (`clap`,
+  `anyhow`, `tracing-subscriber`); without it, only the library is built.
+  `transpose` and `delta` (`delta` implies `transpose`), both on by
   default. They only gate *encoding*: without `transpose`, each chapter's commands
   go untouched into its `tail` blob (same container format). Decoding is never
   gated, so every build decodes every file. Test all three combinations: default,
@@ -77,9 +79,24 @@ User-facing documentation lives in README.md.
   exactly that much is read. Bodies are capped at 4 GiB for both backends. The
   body can be much larger than the original, because inflated headers are about
   8× their deflate size, so the cap must not be derived from `original_len`.
-- **Format version** is still 1. The format was changed in place several times
-  before any release. Once files exist in the wild, bump `FORMAT_VERSION` for any
-  layout change.
+- **Format version** is 1, released as unstable in 0.1.x. The README promises
+  that 0.1.x reads 0.1.x files. The plan is to freeze v1 soon. After that, any
+  layout change bumps `FORMAT_VERSION`, and the decoder must keep reading old
+  versions.
+- **Golden fixtures:** `tests/golden.rs` checks that the committed files in
+  `tests/fixtures/` (a synthetic replay with a real deflate header; zstd, xz and
+  2-replay series encodings) still decode. Never regenerate them to make a
+  failure go away; only regenerate after a format bump (the `#[ignore]`d
+  `regenerate_golden_fixtures` test).
+- **preflate-rs is pinned (`=0.7.6`)** because its correction data, serialized
+  with `bitcode`, is stored in our files and may change between versions. Any
+  upgrade (including `bitcode` via `cargo update`) must pass the golden tests.
+- **Public API:** `replay`, `commands`, `encode`/`decode`(`_collection`),
+  `read_index`, `Options`, `Compression`, `Codec`, `Entry`, `Index`, `Error`.
+  `container`, `delta`, `header`, `transpose` and `codec` are private. The
+  benchmark and integration tests reach internals through the `#[doc(hidden)]`
+  `internals` module, which is not covered by semver. Public enums and parser
+  structs that may grow are `#[non_exhaustive]`.
 
 ### Container format (version 1)
 

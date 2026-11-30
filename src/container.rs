@@ -24,7 +24,7 @@ pub struct FileHeader {
     /// Feature flags; must be 0 in this version.
     pub flags: u8,
     /// Body compressor, stored as one byte (0 = zstd, 1 = xz).
-    #[br(try_map = |b: u8| Codec::try_from(b))]
+    #[br(try_map = Codec::from_byte)]
     #[bw(map = |c: &Codec| c.to_byte())]
     pub compression: Codec,
     #[bw(try_calc = u32::try_from(entries.len()))]

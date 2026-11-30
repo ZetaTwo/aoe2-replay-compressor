@@ -87,7 +87,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Grouping and delta encoding are Cargo features, `transpose` and `delta`, both on
 by default. Turning them off only changes what `encode` produces: every build can
-decode every file.
+decode every file. The command-line tool is behind the `cli` feature, also on by
+default; use `default-features = false, features = ["delta"]` to depend on the
+library alone.
+
+## File format stability
+
+The `.a2rc` format is not stable yet. During 0.x, files may need the same minor
+version of this crate to decode (0.1.x for files written by 0.1.x). Keep the
+original replays if you need long-term storage. The aim is to freeze format
+version 1 soon. After that, new releases will always decode files written by
+older ones.
 
 ## Benchmark
 

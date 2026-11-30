@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::{self, CommandKind};
 use aoe2_replay_compressor::{
-    Compression, Options, decode_collection, encode_collection, hex, read_header,
+    Compression, Options, decode_collection, encode_collection, read_index,
 };
 use clap::{Parser, Subcommand};
 use tracing::info;
@@ -241,6 +241,11 @@ fn entry_file_name(name: &str, index: usize) -> Result<String> {
     Ok(name.to_owned())
 }
 
+/// Lowercase hex encoding.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn default_decode_path(input: &Path) -> PathBuf {
     if input.extension().is_some_and(|e| e == "a2rc") {
         input.with_extension("")
@@ -250,20 +255,20 @@ fn default_decode_path(input: &Path) -> PathBuf {
 }
 
 fn inspect(data: &[u8]) -> Result<()> {
-    if let Ok(header) = read_header(data) {
-        let codec = header.compression.name();
-        let original: u64 = header.entries.iter().map(|e| e.original_len).sum();
+    if let Ok(index) = read_index(data) {
+        let codec = index.codec.name();
+        let original: u64 = index.entries.iter().map(|e| e.original_len).sum();
         println!(
             "re-encoded file: format {}, {codec}, {} replay(s), {} bytes ({:.1}% of {original})",
-            header.version,
-            header.entries.len(),
+            index.format_version,
+            index.entries.len(),
             data.len(),
             100.0 * data.len() as f64 / original.max(1) as f64
         );
-        for entry in &header.entries {
+        for entry in &index.entries {
             println!(
                 "  {:<50} {:>10} bytes  sha256 {}",
-                String::from_utf8_lossy(&entry.name),
+                entry.name,
                 entry.original_len,
                 hex(&entry.sha256)
             );

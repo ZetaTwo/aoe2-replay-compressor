@@ -2,10 +2,8 @@
 
 use std::path::Path;
 
-use aoe2_replay_compressor::container::StoredHeader;
-use aoe2_replay_compressor::delta::Transform;
+use aoe2_replay_compressor::internals::{StoredHeader, Transform, transpose};
 use aoe2_replay_compressor::replay::{self, END_MARKER};
-use aoe2_replay_compressor::transpose::transpose;
 use aoe2_replay_compressor::{
     Compression, Entry, Options, decode, decode_collection, encode, encode_collection,
 };

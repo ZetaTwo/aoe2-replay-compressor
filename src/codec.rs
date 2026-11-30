@@ -42,6 +42,7 @@ impl Compression {
 
 /// The compressor family recorded in a file header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Codec {
     /// zstd (id 0).
     Zstd,
@@ -51,10 +52,19 @@ pub enum Codec {
 
 impl Codec {
     /// The id stored in the file header.
-    pub fn to_byte(self) -> u8 {
+    pub(crate) fn to_byte(self) -> u8 {
         match self {
             Self::Zstd => 0,
             Self::Xz => 1,
+        }
+    }
+
+    /// Parses the id stored in the file header.
+    pub(crate) fn from_byte(id: u8) -> Result<Self, UnknownCodec> {
+        match id {
+            0 => Ok(Self::Zstd),
+            1 => Ok(Self::Xz),
+            id => Err(UnknownCodec(id)),
         }
     }
 
@@ -70,19 +80,7 @@ impl Codec {
 /// A compressor id that this version does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("unknown compressor id {0}")]
-pub struct UnknownCodec(pub u8);
-
-impl TryFrom<u8> for Codec {
-    type Error = UnknownCodec;
-
-    fn try_from(id: u8) -> Result<Self, UnknownCodec> {
-        match id {
-            0 => Ok(Self::Zstd),
-            1 => Ok(Self::Xz),
-            id => Err(UnknownCodec(id)),
-        }
-    }
-}
+pub(crate) struct UnknownCodec(pub(crate) u8);
 
 impl Default for Compression {
     fn default() -> Self {
@@ -177,8 +175,8 @@ mod tests {
     #[test]
     fn codec_ids_round_trip() {
         for codec in [Codec::Zstd, Codec::Xz] {
-            assert_eq!(Codec::try_from(codec.to_byte()), Ok(codec));
+            assert_eq!(Codec::from_byte(codec.to_byte()), Ok(codec));
         }
-        assert_eq!(Codec::try_from(7), Err(UnknownCodec(7)));
+        assert_eq!(Codec::from_byte(7), Err(UnknownCodec(7)));
     }
 }

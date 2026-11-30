@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use aoe2_replay_compressor::internals::{compress, transpose_bytes};
 use aoe2_replay_compressor::replay::END_MARKER;
 use aoe2_replay_compressor::{
-    Compression, Options, codec, decode, decode_collection, encode, encode_collection,
-    transpose_bytes,
+    Compression, Options, decode, decode_collection, encode, encode_collection,
 };
 use rayon::prelude::*;
 use tracing::{info, warn};
@@ -77,7 +77,7 @@ struct FileResult {
 
 fn measure(method: Compression, data: &[u8]) -> Result<Sample> {
     let start = Instant::now();
-    let bytes = codec::compress(Vec::new(), data, method)?.len() as u64;
+    let bytes = compress(Vec::new(), data, method)?.len() as u64;
     Ok(Sample {
         bytes,
         time: start.elapsed(),
@@ -314,7 +314,7 @@ fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
             bail!("round trip mismatch for {}", file.display());
         }
         result.original += data.len() as u64;
-        result.plain_zstd19 += codec::compress(Vec::new(), data, zstd19)?.len() as u64;
+        result.plain_zstd19 += compress(Vec::new(), data, zstd19)?.len() as u64;
         result.single += encoded.len() as u64;
     }
     let names: Vec<String> = (0..files.len()).map(|i| i.to_string()).collect();

@@ -16,6 +16,7 @@ pub const END_MARKER: [u8; 8] = [0xCE, 0xA4, 0x59, 0xB1, 0x05, 0xDB, 0x7B, 0x43]
 
 /// The kind of a command in the operation stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum CommandKind {
     /// Type 0: sync checksum block.
     Checksum,
@@ -193,6 +194,7 @@ struct ChapterPrefix {
 
 /// A parsed replay. Concatenating its parts reproduces the original file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Replay<'a> {
     /// Chapters in file order.
     pub chapters: Vec<Chapter<'a>>,
@@ -202,6 +204,7 @@ pub struct Replay<'a> {
 
 /// One chapter: offsets, compressed header and its commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Chapter<'a> {
     /// Absolute offset where the compressed header ends.
     pub header_end: u32,
@@ -217,6 +220,7 @@ pub struct Chapter<'a> {
 
 /// A single command with its type word stripped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Command<'a> {
     /// The command kind.
     pub kind: CommandKind,

@@ -152,6 +152,7 @@ pub struct LeaderboardPlayer {
 
 /// A command with its payload parsed.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ParsedCommand {
     /// See [`Checksum`].
     Checksum(Box<Checksum>),

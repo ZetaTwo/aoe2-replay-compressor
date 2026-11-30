@@ -1,19 +1,19 @@
 #![doc = include_str!("../README.md")]
 
-pub mod codec;
+mod codec;
 pub mod commands;
-pub mod container;
-pub mod delta;
-pub mod header;
+mod container;
+mod delta;
+mod header;
 pub mod replay;
-pub mod transpose;
+mod transpose;
 
 use binrw::io::Cursor;
 use binrw::{BinRead, BinWrite};
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
-pub use codec::Compression;
+pub use codec::{Codec, Compression};
 use container::{Body, EntryHeader, FORMAT_VERSION, FileHeader};
 use rayon::prelude::*;
 
@@ -133,14 +133,25 @@ impl Default for Options {
     }
 }
 
-/// Transposes a replay into the uncompressed container body.
+/// Building blocks used by this crate's benchmark and integration tests.
 ///
-/// This is the data [`encode`] compresses; it is exposed for benchmarking
-/// other compressors on it.
+/// Not part of the stable API: anything here may change in any release.
+#[doc(hidden)]
+pub mod internals {
+    pub use crate::codec::compress;
+    pub use crate::container::{Body, StoredHeader, Stream};
+    pub use crate::delta::Transform;
+    pub use crate::transpose::transpose;
+    pub use crate::transpose_bytes;
+}
+
+/// Builds the uncompressed container body for a replay: the data [`encode`]
+/// compresses.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB.
+#[doc(hidden)]
 pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
     let body = transpose::transpose(&replay::parse(original), options);
     let mut out = Cursor::new(Vec::with_capacity(original.len()));
@@ -213,13 +224,51 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
     Ok(encoded)
 }
 
-/// Reads the uncompressed header of an encoded file.
+/// The index of an encoded file: what it holds, read without decompressing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Index {
+    /// Container format version.
+    pub format_version: u8,
+    /// Compressor of the replay data.
+    pub codec: Codec,
+    /// The replays, in stored order.
+    pub entries: Vec<IndexEntry>,
+}
+
+/// One replay listed in an [`Index`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IndexEntry {
+    /// File name as stored; may be empty. Invalid UTF-8 is replaced.
+    pub name: String,
+    /// Length of the original replay in bytes.
+    pub original_len: u64,
+    /// SHA-256 of the original replay.
+    pub sha256: [u8; 32],
+}
+
+/// Reads the index of an encoded file without decompressing it.
 ///
 /// # Errors
 ///
-/// Returns [`Error::BadMagic`] if `encoded` is not a re-encoded file.
-pub fn read_header(encoded: &[u8]) -> Result<FileHeader, Error> {
-    parse_header(encoded).map(|(header, _)| header)
+/// Returns [`Error::BadMagic`] if `encoded` is not a re-encoded file, or the
+/// version, flag and compression errors of [`decode_collection`].
+pub fn read_index(encoded: &[u8]) -> Result<Index, Error> {
+    let (header, _) = parse_header(encoded)?;
+    Ok(Index {
+        format_version: header.version,
+        codec: header.compression,
+        entries: header
+            .entries
+            .into_iter()
+            .map(|e| IndexEntry {
+                name: String::from_utf8_lossy(&e.name).into_owned(),
+                original_len: e.original_len,
+                sha256: e.sha256,
+            })
+            .collect(),
+    })
 }
 
 /// Returns the header and the offset of the compressed stream.
@@ -313,7 +362,7 @@ fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
 }
 
 /// Lowercase hex encoding.
-pub fn hex(bytes: &[u8]) -> String {
+fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes
         .iter()
@@ -379,9 +428,10 @@ mod tests {
             [("g1.aoe2record", &a), ("g2.aoe2record", &b), ("", b"raw")];
         let encoded = encode_collection(&replays, Options::default()).unwrap();
 
-        let header = read_header(&encoded).unwrap();
-        assert_eq!(header.entries.len(), 3);
-        assert_eq!(header.entries[1].name, b"g2.aoe2record");
+        let index = read_index(&encoded).unwrap();
+        assert_eq!(index.entries.len(), 3);
+        assert_eq!(index.entries[1].name, "g2.aoe2record");
+        assert_eq!(index.entries[1].original_len, b.len() as u64);
 
         let decoded = decode_collection(&encoded).unwrap();
         let expected: Vec<_> = replays
