@@ -8,9 +8,6 @@ use binrw::binrw;
 /// Current container format version.
 pub const FORMAT_VERSION: u8 = 1;
 
-/// Reserved flag: chapter headers are stored inflated (not yet supported).
-pub const FLAG_HEADER_INFLATED: u8 = 0b0000_0001;
-
 /// Uncompressed file header used to validate the decoded output.
 #[binrw]
 #[brw(little, magic = b"A2RC")]
@@ -18,7 +15,7 @@ pub const FLAG_HEADER_INFLATED: u8 = 0b0000_0001;
 pub struct FileHeader {
     /// Format version, see [`FORMAT_VERSION`].
     pub version: u8,
-    /// Feature flags; must be 0 in version 1.
+    /// Feature flags; must be 0 in this version.
     pub flags: u8,
     /// SHA-256 of the original replay.
     pub sha256: [u8; 32],
@@ -61,12 +58,30 @@ pub struct ChapterMeta {
     pub header_end: u32,
     /// Original absolute next-chapter offset.
     pub next_chapter: u32,
-    /// The raw-deflate header bytes.
-    pub zheader: Blob,
+    /// The chapter header.
+    pub header: StoredHeader,
     /// Number of entries this chapter takes from the type stream.
     pub n_commands: u32,
     /// Unframed bytes after the last command.
     pub tail: Blob,
+}
+
+/// A chapter header, either as stored by the game or inflated.
+#[binrw]
+#[brw(little)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredHeader {
+    /// The original raw-deflate bytes.
+    #[brw(magic = 0u8)]
+    Raw(Blob),
+    /// Inflated plain text plus preflate corrections to recreate the deflate bytes.
+    #[brw(magic = 1u8)]
+    Inflated {
+        /// The inflated header.
+        plain: Blob,
+        /// Preflate reconstruction data.
+        corrections: Blob,
+    },
 }
 
 /// Payloads of one command kind, concatenated in order.

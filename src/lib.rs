@@ -7,6 +7,7 @@
 //! output against the SHA-256 of the original.
 
 pub mod container;
+pub mod header;
 pub mod replay;
 pub mod transpose;
 
@@ -57,6 +58,9 @@ pub enum Error {
     /// Binary (de)serialization failed.
     #[error("binary format error")]
     Binary(#[from] binrw::Error),
+    /// A chapter header could not be inflated or recreated.
+    #[error("deflate reconstruction failed")]
+    Preflate(#[from] preflate_rs::PreflateError),
     /// Compression or decompression failed.
     #[error("compression error")]
     Io(#[from] std::io::Error),
@@ -69,6 +73,8 @@ pub struct Options {
     pub level: i32,
     /// Use long-distance matching with a 128 MiB window.
     pub long_window: bool,
+    /// Store chapter headers inflated (via preflate) where that is lossless.
+    pub inflate_headers: bool,
 }
 
 impl Default for Options {
@@ -76,11 +82,15 @@ impl Default for Options {
         Self {
             level: 19,
             long_window: true,
+            inflate_headers: true,
         }
     }
 }
 
 const LONG_WINDOW_LOG: u32 = 27;
+
+/// Largest body [`decode`] accepts, as a guard against decompression bombs.
+const MAX_BODY_LEN: u64 = 4 << 30;
 
 /// Transposes a replay into the uncompressed container body.
 ///
@@ -90,8 +100,8 @@ const LONG_WINDOW_LOG: u32 = 27;
 /// # Errors
 ///
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB.
-pub fn transpose_bytes(original: &[u8]) -> Result<Vec<u8>, Error> {
-    let body = transpose::transpose(&replay::parse(original));
+pub fn transpose_bytes(original: &[u8], inflate_headers: bool) -> Result<Vec<u8>, Error> {
+    let body = transpose::transpose(&replay::parse(original), inflate_headers);
     let mut out = Cursor::new(Vec::with_capacity(original.len()));
     body.write(&mut out)?;
     Ok(out.into_inner())
@@ -106,7 +116,7 @@ pub fn transpose_bytes(original: &[u8]) -> Result<Vec<u8>, Error> {
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB, or [`Error::Io`] if
 /// zstd rejects the options.
 pub fn encode(original: &[u8], options: Options) -> Result<Vec<u8>, Error> {
-    let body = transpose_bytes(original)?;
+    let body = transpose_bytes(original, options.inflate_headers)?;
     let header = FileHeader {
         version: FORMAT_VERSION,
         flags: 0,
@@ -115,7 +125,7 @@ pub fn encode(original: &[u8], options: Options) -> Result<Vec<u8>, Error> {
     };
     let mut out = Cursor::new(Vec::with_capacity(original.len() / 4));
     header.write(&mut out)?;
-    let compressed = zstd_compress(out.into_inner(), &body, options)?;
+    let compressed = zstd_compress(out.into_inner(), &body, options.level, options.long_window)?;
     debug!(
         original = original.len(),
         transposed = body.len(),
@@ -127,14 +137,21 @@ pub fn encode(original: &[u8], options: Options) -> Result<Vec<u8>, Error> {
 
 /// Compresses `data` with zstd, appending to `out`.
 ///
+/// `long_window` enables long-distance matching with a 128 MiB window.
+///
 /// # Errors
 ///
 /// Returns [`Error::Io`] if zstd rejects the options.
-pub fn zstd_compress(out: Vec<u8>, data: &[u8], options: Options) -> Result<Vec<u8>, Error> {
-    let mut encoder = zstd::stream::Encoder::new(out, options.level)?;
+pub fn zstd_compress(
+    out: Vec<u8>,
+    data: &[u8],
+    level: i32,
+    long_window: bool,
+) -> Result<Vec<u8>, Error> {
+    let mut encoder = zstd::stream::Encoder::new(out, level)?;
     encoder.set_pledged_src_size(Some(data.len() as u64))?;
     encoder.include_contentsize(true)?;
-    if options.long_window {
+    if long_window {
         encoder.long_distance_matching(true)?;
         encoder.window_log(LONG_WINDOW_LOG)?;
     }
@@ -170,15 +187,20 @@ pub fn decode(encoded: &[u8]) -> Result<Vec<u8>, Error> {
         return Err(Error::UnsupportedFlags(header.flags));
     }
 
-    let mut decoder = zstd::stream::Decoder::new(&encoded[FileHeader::SIZE..])?;
+    let frame = &encoded[FileHeader::SIZE..];
+    // Decompress exactly the size the frame declares, never more.
+    let body_len = zstd::zstd_safe::get_frame_content_size(frame)
+        .ok()
+        .flatten()
+        .filter(|&n| n <= MAX_BODY_LEN)
+        .ok_or(Error::Malformed("missing or oversized body size"))?;
+    let mut decoder = zstd::stream::Decoder::new(frame)?;
     decoder.window_log_max(31)?;
-    // The body is never much larger than the original; cap it against bombs.
-    let limit = header
-        .original_len
-        .saturating_mul(2)
-        .saturating_add(1 << 20);
     let mut raw = Vec::new();
-    decoder.take(limit).read_to_end(&mut raw)?;
+    decoder.take(body_len).read_to_end(&mut raw)?;
+    if raw.len() as u64 != body_len {
+        return Err(Error::Truncated);
+    }
 
     let body = Body::read(&mut Cursor::new(&raw)).map_err(|e| {
         if e.is_eof() {
@@ -219,7 +241,6 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container::FLAG_HEADER_INFLATED;
     use crate::replay::tests::{all_kinds, build_replay};
 
     fn sample() -> Vec<u8> {
@@ -241,6 +262,7 @@ mod tests {
             Options {
                 level: 3,
                 long_window: false,
+                inflate_headers: true,
             },
         )
         .unwrap();
@@ -264,7 +286,7 @@ mod tests {
             Err(Error::UnsupportedVersion(2))
         ));
         encoded[4] = FORMAT_VERSION;
-        encoded[5] = FLAG_HEADER_INFLATED;
+        encoded[5] = 1;
         assert!(matches!(decode(&encoded), Err(Error::UnsupportedFlags(1))));
     }
 

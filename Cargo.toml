@@ -8,9 +8,13 @@ anyhow = "1.0.105"
 binrw = "0.15.2"
 clap = { version = "4.6.10", features = ["derive"] }
 liblzma = "0.4.9"
+preflate-rs = "0.7.6"
 rayon = "1.12.0"
 sha2 = "0.11.2"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zstd = "0.14.5"
+
+[dev-dependencies]
+flate2 = "1.1.11"

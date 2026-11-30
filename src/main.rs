@@ -39,6 +39,9 @@ enum Command {
         /// Disable zstd long-distance matching.
         #[arg(long)]
         no_long: bool,
+        /// Keep chapter headers as raw deflate instead of inflating them.
+        #[arg(long)]
+        no_inflate: bool,
         /// Overwrite the output if it exists.
         #[arg(short, long)]
         force: bool,
@@ -76,6 +79,7 @@ fn main() -> Result<()> {
             output,
             level,
             no_long,
+            no_inflate,
             force,
         } => {
             let output = output.unwrap_or_else(|| append_extension(&input, "a2rc"));
@@ -83,6 +87,7 @@ fn main() -> Result<()> {
             let options = Options {
                 level,
                 long_window: !no_long,
+                inflate_headers: !no_inflate,
             };
             let encoded = encode(&data, options).context("encoding")?;
             write(&output, &encoded, force)?;

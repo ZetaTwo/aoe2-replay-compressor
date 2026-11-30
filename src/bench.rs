@@ -13,31 +13,31 @@ use tracing::{info, warn};
 /// A compressor configuration to measure.
 #[derive(Debug, Clone, Copy)]
 enum Method {
-    Zstd(Options),
+    Zstd { level: i32, long_window: bool },
     Xz { preset: u32 },
 }
 
 const METHODS: [(&str, Method); 4] = [
     (
         "zstd-3",
-        Method::Zstd(Options {
+        Method::Zstd {
             level: 3,
             long_window: false,
-        }),
+        },
     ),
     (
         "zstd-19",
-        Method::Zstd(Options {
+        Method::Zstd {
             level: 19,
             long_window: false,
-        }),
+        },
     ),
     (
         "zstd-22-long",
-        Method::Zstd(Options {
+        Method::Zstd {
             level: 22,
             long_window: true,
-        }),
+        },
     ),
     (
         "xz-9e",
@@ -47,10 +47,15 @@ const METHODS: [(&str, Method); 4] = [
     ),
 ];
 
+/// What is fed to the compressors.
+const VARIANTS: [&str; 3] = ["plain", "transposed", "+preflate"];
+
 impl Method {
     fn compress(self, data: &[u8]) -> Result<usize> {
         Ok(match self {
-            Self::Zstd(options) => zstd_compress(Vec::new(), data, options)?.len(),
+            Self::Zstd { level, long_window } => {
+                zstd_compress(Vec::new(), data, level, long_window)?.len()
+            }
             Self::Xz { preset } => {
                 let mut encoder = liblzma::write::XzEncoder::new(Vec::new(), preset);
                 encoder.write_all(data)?;
@@ -73,13 +78,17 @@ impl std::ops::AddAssign for Sample {
     }
 }
 
+/// Compressed sizes indexed by `[variant][method]`.
+type Grid = [[Sample; METHODS.len()]; VARIANTS.len()];
+
 #[derive(Debug, Default, Clone)]
 struct FileResult {
     name: String,
     original: u64,
     encoded: u64,
-    plain: [Sample; METHODS.len()],
-    transposed: [Sample; METHODS.len()],
+    encode_time: Duration,
+    decode_time: Duration,
+    grid: Grid,
 }
 
 fn measure(method: Method, data: &[u8]) -> Result<Sample> {
@@ -93,11 +102,19 @@ fn measure(method: Method, data: &[u8]) -> Result<Sample> {
 
 fn bench_file(path: &Path) -> Result<FileResult> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let start = Instant::now();
     let encoded = encode(&data, Options::default())?;
+    let encode_time = start.elapsed();
+    let start = Instant::now();
     if decode(&encoded)? != data {
         bail!("round trip mismatch for {}", path.display());
     }
-    let transposed = transpose_bytes(&data)?;
+    let decode_time = start.elapsed();
+    let inputs = [
+        data.clone(),
+        transpose_bytes(&data, false)?,
+        transpose_bytes(&data, true)?,
+    ];
 
     let mut result = FileResult {
         name: path
@@ -107,11 +124,14 @@ fn bench_file(path: &Path) -> Result<FileResult> {
             .into_owned(),
         original: data.len() as u64,
         encoded: encoded.len() as u64,
+        encode_time,
+        decode_time,
         ..Default::default()
     };
-    for (i, (_, method)) in METHODS.iter().enumerate() {
-        result.plain[i] = measure(*method, &data)?;
-        result.transposed[i] = measure(*method, &transposed)?;
+    for (row, input) in result.grid.iter_mut().zip(&inputs) {
+        for (cell, (_, method)) in row.iter_mut().zip(METHODS) {
+            *cell = measure(method, input)?;
+        }
     }
     info!(file = %result.name, "benchmarked");
     Ok(result)
@@ -176,68 +196,76 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         .map(|f| bench_file(f))
         .collect::<Result<Vec<_>>>()?;
 
-    let z19 = 1; // index of zstd-19 in METHODS
-    let xz = 3;
+    const Z19: usize = 1; // zstd-19 in METHODS
+    println!("zstd-19 per file:");
     println!(
-        "{:<60} {:>10} {:>10} {:>10} {:>7} {:>10} {:>10} {:>7}",
-        "file", "original", "zstd-19", "re+zstd19", "gain", "xz-9e", "re+xz", "gain"
+        "{:<48} {:>10} {:>10} {:>11} {:>10} {:>7}",
+        "file", "original", "plain", "transposed", "+preflate", "gain"
     );
     let mut total = FileResult::default();
     for r in &results {
-        let name: String = r
-            .name
-            .chars()
-            .rev()
-            .take(60)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let [p, t, f] = [0, 1, 2].map(|v| r.grid[v][Z19].bytes);
         println!(
-            "{:<60} {:>10} {:>10} {:>10} {:>6.1}% {:>10} {:>10} {:>6.1}%",
-            name,
+            "{:<48} {:>10} {:>10} {:>11} {:>10} {:>6.1}%",
+            short_name(&r.name, 48),
             r.original,
-            r.plain[z19].bytes,
-            r.transposed[z19].bytes,
-            100.0 - pct(r.transposed[z19].bytes, r.plain[z19].bytes),
-            r.plain[xz].bytes,
-            r.transposed[xz].bytes,
-            100.0 - pct(r.transposed[xz].bytes, r.plain[xz].bytes),
+            p,
+            t,
+            f,
+            100.0 - pct(f, p),
         );
         total.original += r.original;
         total.encoded += r.encoded;
-        for i in 0..METHODS.len() {
-            total.plain[i] += r.plain[i];
-            total.transposed[i] += r.transposed[i];
+        total.encode_time += r.encode_time;
+        total.decode_time += r.decode_time;
+        for (trow, row) in total.grid.iter_mut().zip(&r.grid) {
+            for (tcell, cell) in trow.iter_mut().zip(row) {
+                *tcell += *cell;
+            }
         }
     }
 
     println!();
-    println!("{} files, all round trips verified", results.len());
     println!(
-        "{:<14} {:>12} {:>8} {:>9} {:>12} {:>8} {:>9} {:>8}",
-        "method", "plain", "ratio", "time", "re-encoded", "ratio", "time", "gain"
+        "totals over {} files ({} bytes), all round trips verified; size (% of original) and CPU time",
+        results.len(),
+        total.original
     );
-    println!("{:<14} {:>12} {:>7.1}%", "none", total.original, 100.0);
-    for (i, (name, _)) in METHODS.iter().enumerate() {
-        let (p, t) = (total.plain[i], total.transposed[i]);
+    print!("{:<14}", "method");
+    for v in VARIANTS {
+        print!(" {:>26}", v);
+    }
+    println!(" {:>8}", "gain");
+    for (m, (name, _)) in METHODS.iter().enumerate() {
+        print!("{name:<14}");
+        for row in &total.grid {
+            let s = row[m];
+            print!(
+                " {:>11} {:>5.1}% {:>7.1}s",
+                s.bytes,
+                pct(s.bytes, total.original),
+                s.time.as_secs_f64()
+            );
+        }
         println!(
-            "{:<14} {:>12} {:>7.1}% {:>8.2}s {:>12} {:>7.1}% {:>8.2}s {:>7.1}%",
-            name,
-            p.bytes,
-            pct(p.bytes, total.original),
-            p.time.as_secs_f64(),
-            t.bytes,
-            pct(t.bytes, total.original),
-            t.time.as_secs_f64(),
-            100.0 - pct(t.bytes, p.bytes),
+            " {:>7.1}%",
+            100.0 - pct(total.grid[2][m].bytes, total.grid[0][m].bytes)
         );
     }
     println!(
-        "{:<14} {:>12} {:>7.1}%   (container: header + zstd-19-long)",
-        "encode",
+        "encode (zstd-19-long + preflate): {} bytes, {:.1}% of original; encode {:.1}s, decode {:.1}s CPU",
         total.encoded,
-        pct(total.encoded, total.original)
+        pct(total.encoded, total.original),
+        total.encode_time.as_secs_f64(),
+        total.decode_time.as_secs_f64(),
     );
     Ok(())
+}
+
+/// The last `width` characters of `name`.
+fn short_name(name: &str, width: usize) -> &str {
+    let skip = name.chars().count().saturating_sub(width);
+    name.char_indices()
+        .nth(skip)
+        .map_or(name, |(i, _)| &name[i..])
 }

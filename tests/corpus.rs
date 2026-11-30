@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
+use aoe2_replay_compressor::container::StoredHeader;
 use aoe2_replay_compressor::replay::{self, END_MARKER};
+use aoe2_replay_compressor::transpose::transpose;
 use aoe2_replay_compressor::{Options, decode, encode};
 
 #[test]
@@ -43,14 +45,21 @@ fn corpus_round_trips_losslessly() {
             );
         }
 
-        let encoded = encode(
-            &data,
-            Options {
-                level: 3,
-                long_window: false,
-            },
-        )
-        .unwrap();
+        let body = transpose(&parsed, true);
+        for chapter in &body.chapters {
+            assert!(
+                matches!(chapter.header, StoredHeader::Inflated { .. }),
+                "{}: header not inflated",
+                path.display()
+            );
+        }
+
+        let options = Options {
+            level: 3,
+            long_window: false,
+            inflate_headers: true,
+        };
+        let encoded = encode(&data, options).unwrap();
         assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());
         checked += 1;
     }
