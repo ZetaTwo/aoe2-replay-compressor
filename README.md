@@ -12,9 +12,10 @@ compressed directly with zstd.
 A replay is a series of chapters, each with a compressed header followed by a
 stream of game commands. The encoder:
 
-1. groups the commands by type, so similar data sits together;
-2. decompresses the headers with [preflate-rs], which can recreate the original
-   compressed bytes exactly;
+1. decompresses the headers with [preflate-rs], which can recreate the original
+   compressed bytes exactly. The game's own compression keeps zstd from shrinking
+   the headers, so this step gives most of the savings;
+2. groups the commands by type, so similar data sits together;
 3. delta-encodes the command fields that change slowly, such as camera position;
 4. compresses the result with zstd (the default) or xz.
 
