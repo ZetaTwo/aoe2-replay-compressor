@@ -8,7 +8,9 @@
 use crate::Error;
 use crate::replay::CommandKind;
 
-/// How a payload stream is stored.
+/// How a payload stream is stored, as one byte in the container.
+#[binrw::binrw]
+#[brw(repr = u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transform {
     /// Payloads concatenated as-is.
@@ -17,15 +19,6 @@ pub enum Transform {
     Columns = 1,
     /// Action bodies followed by a delta-encoded `world_time` column.
     ActionTime = 2,
-}
-
-impl Transform {
-    /// Parses the transform byte stored in the container.
-    pub fn from_byte(b: u8) -> Option<Self> {
-        [Self::Raw, Self::Columns, Self::ActionTime]
-            .into_iter()
-            .find(|t| *t as u8 == b)
-    }
 }
 
 /// Column layout of a fixed-size record kind.
@@ -204,29 +197,28 @@ fn action_forward(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn action_inverse(data: &[u8]) -> Result<Vec<u8>, Error> {
-    let take = |rest: &mut &[u8], n: usize| -> Result<Vec<u8>, Error> {
+    fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
         let (head, tail) = rest.split_at_checked(n).ok_or(Error::Truncated)?;
         *rest = tail;
-        Ok(head.to_vec())
-    };
-    let read_u32 = |rest: &mut &[u8]| -> Result<u32, Error> {
-        let bytes = take(rest, 4)?;
-        Ok(u32::from_le_bytes(bytes.try_into().expect("took 4 bytes")))
-    };
+        Ok(head)
+    }
+    fn read_u32(rest: &mut &[u8]) -> Result<u32, Error> {
+        let (head, tail) = rest.split_first_chunk::<4>().ok_or(Error::Truncated)?;
+        *rest = tail;
+        Ok(u32::from_le_bytes(*head))
+    }
 
     let mut rest = data;
     let count = usize::try_from(read_u32(&mut rest)?).map_err(|_| Error::Truncated)?;
+    // Each body is its u32 length followed by that many bytes.
     let mut bodies = Vec::with_capacity(count.min(rest.len() / 4));
     for _ in 0..count {
-        let len = read_u32(&mut rest)?;
-        let mut body = len.to_le_bytes().to_vec();
-        body.extend(take(
-            &mut rest,
-            usize::try_from(len).map_err(|_| Error::Truncated)?,
-        )?);
-        bodies.push(body);
+        let start = rest;
+        let len = usize::try_from(read_u32(&mut rest)?).map_err(|_| Error::Truncated)?;
+        take(&mut rest, len)?;
+        bodies.push(&start[..4 + len]);
     }
-    if rest.len() != count * 4 {
+    if Some(rest.len()) != count.checked_mul(4) {
         return Err(Error::Malformed("action time column has the wrong length"));
     }
     let mut times: Vec<u32> = rest
@@ -236,7 +228,7 @@ fn action_inverse(data: &[u8]) -> Result<Vec<u8>, Error> {
     delta_decode(&mut times);
 
     let mut out = Vec::with_capacity(data.len().saturating_sub(4));
-    for (body, time) in bodies.iter().zip(times) {
+    for (body, time) in bodies.into_iter().zip(times) {
         out.extend_from_slice(body);
         out.extend_from_slice(&time.to_le_bytes());
     }

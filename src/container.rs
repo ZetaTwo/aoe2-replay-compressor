@@ -7,6 +7,10 @@
 
 use binrw::binrw;
 
+use crate::codec::Codec;
+use crate::delta::Transform;
+use crate::replay::CommandKind;
+
 /// Current container format version.
 pub const FORMAT_VERSION: u8 = 1;
 
@@ -19,8 +23,10 @@ pub struct FileHeader {
     pub version: u8,
     /// Feature flags; must be 0 in this version.
     pub flags: u8,
-    /// Body compressor: 0 = zstd, 1 = xz.
-    pub compression: u8,
+    /// Body compressor, stored as one byte (0 = zstd, 1 = xz).
+    #[br(try_map = |b: u8| Codec::try_from(b))]
+    #[bw(map = |c: &Codec| c.to_byte())]
+    pub compression: Codec,
     #[bw(try_calc = u32::try_from(entries.len()))]
     count: u32,
     /// The replays, in the order their bodies appear in the stream.
@@ -107,10 +113,12 @@ pub enum StoredHeader {
 #[brw(little)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
-    /// The kind byte, as in the type stream.
-    pub kind: u8,
-    /// How `data` is transformed (see `delta::Transform`).
-    pub transform: u8,
+    /// The command kind, stored as in the type stream.
+    #[br(try_map = |b: u8| CommandKind::from_byte(b).ok_or("unknown stream kind"))]
+    #[bw(map = |k: &CommandKind| k.to_byte())]
+    pub kind: CommandKind,
+    /// How `data` is transformed.
+    pub transform: Transform,
     /// Concatenated payloads.
     pub data: Blob,
 }

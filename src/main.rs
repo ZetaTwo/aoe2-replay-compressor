@@ -254,11 +254,7 @@ fn default_decode_path(input: &Path) -> PathBuf {
 
 fn inspect(data: &[u8]) -> Result<()> {
     if let Ok(header) = read_header(data) {
-        let codec = match header.compression {
-            0 => "zstd",
-            1 => "xz",
-            _ => "unknown",
-        };
+        let codec = header.compression.name();
         let original: u64 = header.entries.iter().map(|e| e.original_len).sum();
         println!(
             "re-encoded file: format {}, {codec}, {} replay(s), {} bytes ({:.1}% of {original})",

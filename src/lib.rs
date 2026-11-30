@@ -167,7 +167,7 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
     let header = FileHeader {
         version: FORMAT_VERSION,
         flags: 0,
-        compression: options.compression.id(),
+        compression: options.compression.codec(),
         entries,
     };
     let mut out = Cursor::new(Vec::new());
@@ -196,10 +196,15 @@ pub fn read_header(encoded: &[u8]) -> Result<FileHeader, Error> {
 /// Returns the header and the offset of the compressed stream.
 fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
     let mut cursor = Cursor::new(encoded);
-    let header = FileHeader::read(&mut cursor).map_err(|e| match e {
-        binrw::Error::BadMagic { .. } => Error::BadMagic,
-        e if e.is_eof() => Error::Truncated,
-        e => e.into(),
+    let header = FileHeader::read(&mut cursor).map_err(|e| {
+        if let Some(codec::UnknownCodec(id)) = e.custom_err() {
+            return Error::UnsupportedCompression(*id);
+        }
+        match e {
+            binrw::Error::BadMagic { .. } => Error::BadMagic,
+            e if e.is_eof() => Error::Truncated,
+            e => e.into(),
+        }
     })?;
     if header.version != FORMAT_VERSION {
         return Err(Error::UnsupportedVersion(header.version));
@@ -400,6 +405,12 @@ mod tests {
         encoded[4] = FORMAT_VERSION;
         encoded[5] = 1;
         assert!(matches!(decode(&encoded), Err(Error::UnsupportedFlags(1))));
+        encoded[5] = 0;
+        encoded[6] = 7; // compressor id
+        assert!(matches!(
+            decode(&encoded),
+            Err(Error::UnsupportedCompression(7))
+        ));
     }
 
     #[test]

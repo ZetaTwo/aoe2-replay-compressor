@@ -28,11 +28,55 @@ pub enum Compression {
 }
 
 impl Compression {
-    /// The id stored in the file header.
-    pub fn id(self) -> u8 {
+    /// The compressor family, as recorded in the file header.
+    pub fn codec(self) -> Codec {
         match self {
-            Self::Zstd { .. } => 0,
-            Self::Xz { .. } => 1,
+            Self::Zstd { .. } => Codec::Zstd,
+            Self::Xz { .. } => Codec::Xz,
+        }
+    }
+}
+
+/// The compressor family recorded in a file header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// zstd (id 0).
+    Zstd,
+    /// xz (id 1).
+    Xz,
+}
+
+impl Codec {
+    /// The id stored in the file header.
+    pub fn to_byte(self) -> u8 {
+        match self {
+            Self::Zstd => 0,
+            Self::Xz => 1,
+        }
+    }
+
+    /// Short lowercase name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Zstd => "zstd",
+            Self::Xz => "xz",
+        }
+    }
+}
+
+/// A compressor id that this version does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unknown compressor id {0}")]
+pub struct UnknownCodec(pub u8);
+
+impl TryFrom<u8> for Codec {
+    type Error = UnknownCodec;
+
+    fn try_from(id: u8) -> Result<Self, UnknownCodec> {
+        match id {
+            0 => Ok(Self::Zstd),
+            1 => Ok(Self::Xz),
+            id => Err(UnknownCodec(id)),
         }
     }
 }
@@ -73,16 +117,15 @@ pub fn compress(out: Vec<u8>, data: &[u8], compression: Compression) -> Result<V
     }
 }
 
-/// Decompresses a body written by [`compress`] with the compressor `id`.
+/// Decompresses a body written by [`compress`] with a compressor of `codec`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedCompression`] for an unknown id, or an error if
-/// the data is corrupt or larger than 4 GiB.
-pub fn decompress(id: u8, data: &[u8]) -> Result<Vec<u8>, Error> {
+/// Returns an error if the data is corrupt or larger than 4 GiB.
+pub fn decompress(codec: Codec, data: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    match id {
-        0 => {
+    match codec {
+        Codec::Zstd => {
             // Decompress exactly the size the frame declares, never more.
             let len = zstd::zstd_safe::get_frame_content_size(data)
                 .ok()
@@ -96,14 +139,13 @@ pub fn decompress(id: u8, data: &[u8]) -> Result<Vec<u8>, Error> {
                 return Err(Error::Truncated);
             }
         }
-        1 => {
+        Codec::Xz => {
             let decoder = liblzma::read::XzDecoder::new(data);
             decoder.take(MAX_BODY_LEN + 1).read_to_end(&mut out)?;
             if out.len() as u64 > MAX_BODY_LEN {
                 return Err(Error::Malformed("oversized body"));
             }
         }
-        id => return Err(Error::UnsupportedCompression(id)),
     }
     Ok(out)
 }
@@ -125,15 +167,15 @@ mod tests {
         ] {
             let packed = compress(b"prefix".to_vec(), &data, compression).unwrap();
             assert_eq!(&packed[..6], b"prefix");
-            assert_eq!(decompress(compression.id(), &packed[6..]).unwrap(), data);
+            assert_eq!(decompress(compression.codec(), &packed[6..]).unwrap(), data);
         }
     }
 
     #[test]
-    fn rejects_unknown_backend() {
-        assert!(matches!(
-            decompress(7, &[]),
-            Err(Error::UnsupportedCompression(7))
-        ));
+    fn codec_ids_round_trip() {
+        for codec in [Codec::Zstd, Codec::Xz] {
+            assert_eq!(Codec::try_from(codec.to_byte()), Ok(codec));
+        }
+        assert_eq!(Codec::try_from(7), Err(UnknownCodec(7)));
     }
 }

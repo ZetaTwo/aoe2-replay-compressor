@@ -5,6 +5,8 @@
 //! plain text and a small corrections blob from which the exact original bytes
 //! can be recreated, so the plain text can be compressed with zstd instead.
 
+use std::borrow::Cow;
+
 use preflate_rs::{PreflateConfig, preflate_whole_deflate_stream, recreate_whole_deflate_stream};
 use tracing::{debug, warn};
 
@@ -28,13 +30,12 @@ pub fn store(zheader: &[u8]) -> StoredHeader {
 /// # Errors
 ///
 /// Returns [`Error::Preflate`] if the corrections do not apply to the plain text.
-pub fn restore(header: &StoredHeader) -> Result<Vec<u8>, Error> {
+pub fn restore(header: &StoredHeader) -> Result<Cow<'_, [u8]>, Error> {
     match header {
-        StoredHeader::Raw(Blob { bytes }) => Ok(bytes.clone()),
-        StoredHeader::Inflated { plain, corrections } => Ok(recreate_whole_deflate_stream(
-            &plain.bytes,
-            &corrections.bytes,
-        )?),
+        StoredHeader::Raw(Blob { bytes }) => Ok(Cow::Borrowed(bytes)),
+        StoredHeader::Inflated { plain, corrections } => Ok(Cow::Owned(
+            recreate_whole_deflate_stream(&plain.bytes, &corrections.bytes)?,
+        )),
     }
 }
 
@@ -105,7 +106,7 @@ mod tests {
             stored,
             StoredHeader::Raw(b"\xffnot deflate at all".as_slice().into())
         );
-        assert_eq!(restore(&stored).unwrap(), b"\xffnot deflate at all");
+        assert_eq!(*restore(&stored).unwrap(), *b"\xffnot deflate at all");
     }
 
     #[test]

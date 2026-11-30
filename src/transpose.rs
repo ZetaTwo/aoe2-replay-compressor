@@ -5,6 +5,8 @@
 //! it, each chapter's commands are stored as one raw block. Decoding handles
 //! both layouts regardless of features.
 
+use std::borrow::Cow;
+
 use rayon::prelude::*;
 
 use crate::container::{Body, ChapterMeta, StoredHeader, Stream};
@@ -110,8 +112,8 @@ fn split_commands(replay: &Replay<'_>, headers: Vec<StoredHeader>) -> Parts {
         .map(|(kind, data)| {
             let (transform, data) = transform_stream(kind, data);
             Stream {
-                kind: kind.to_byte(),
-                transform: transform as u8,
+                kind,
+                transform,
                 data: data.into(),
             }
         })
@@ -138,11 +140,8 @@ fn transform_stream(_kind: CommandKind, data: Vec<u8>) -> (delta::Transform, Vec
 pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
     let mut decoded: [Vec<u8>; CommandKind::ALL.len()] = Default::default();
     for stream in &body.streams {
-        let kind =
-            CommandKind::from_byte(stream.kind).ok_or(Error::Malformed("unknown stream kind"))?;
-        let transform = delta::Transform::from_byte(stream.transform)
-            .ok_or(Error::Malformed("unknown stream transform"))?;
-        decoded[kind.index()] = delta::inverse(kind, transform, &stream.data.bytes)?;
+        decoded[stream.kind.index()] =
+            delta::inverse(stream.kind, stream.transform, &stream.data.bytes)?;
     }
     let mut streams: [&[u8]; CommandKind::ALL.len()] = decoded.each_ref().map(Vec::as_slice);
 
@@ -188,7 +187,7 @@ pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn body_size_hint(body: &Body, headers: &[Vec<u8>]) -> usize {
+fn body_size_hint(body: &Body, headers: &[Cow<'_, [u8]>]) -> usize {
     let payloads: usize = body.streams.iter().map(|s| s.data.bytes.len()).sum();
     let chapters: usize = body
         .chapters
@@ -233,7 +232,10 @@ mod tests {
             assert!(body.types.bytes.is_empty() && body.streams.is_empty());
             assert_eq!(body.chapters[0].tail.bytes.len(), all_kinds().len() * 3);
         }
-        let transformed = body.streams.iter().any(|s| s.transform != 0);
+        let transformed = body
+            .streams
+            .iter()
+            .any(|s| s.transform != delta::Transform::Raw);
         assert_eq!(transformed, cfg!(feature = "delta"));
     }
 

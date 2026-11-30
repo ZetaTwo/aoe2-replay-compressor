@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use aoe2_replay_compressor::container::StoredHeader;
+use aoe2_replay_compressor::delta::Transform;
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::transpose::transpose;
 use aoe2_replay_compressor::{
@@ -74,7 +75,7 @@ fn corpus_round_trips_losslessly() {
                 || body
                     .streams
                     .iter()
-                    .all(|s| s.transform != 0 || !matches!(s.kind, 0..=3)),
+                    .all(|s| s.transform != Transform::Raw || s.kind.to_byte() > 3),
             "{}: a delta-capable stream was stored raw",
             path.display()
         );
