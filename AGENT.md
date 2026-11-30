@@ -125,6 +125,12 @@ multi-chapter sample.
   - Per action type, transposing the common prefix bytes into byte columns:
     −5.7% on the action stream, only about 0.3% of total output. The user chose
     to leave it out.
+  - LEB128 varints instead of u32: for action lengths and `world_time`
+    deltas, and in place of byte planes for the viewlock and checksum delta
+    columns. Per stream it changes size by −2.4% to +2.6%. Net over the corpus:
+    about 16 KB worse with zstd-19, 13 KB better with xz. Byte planes already
+    make the zero high bytes nearly free, and varints break the fixed stride
+    that zstd matches on.
 - **xz -9e** is about 10% smaller than zstd-19 on the re-encoded body, roughly 4×
   slower to encode, and about as fast to decode. zstd stays the default.
 
