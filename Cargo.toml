@@ -2,6 +2,7 @@
 name = "aoe2-replay-compressor"
 version = "0.1.0"
 edition = "2024"
+authors = ["Carl Svensson"]
 description = "Lossless re-encoding of Age of Empires II: DE replays for better compression"
 license = "Apache-2.0"
 readme = "README.md"

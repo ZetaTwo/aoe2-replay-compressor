@@ -209,6 +209,8 @@ replay found in `testdata/`.
 
 ## License
 
+Copyright 2026 Carl Svensson
+
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
 [preflate-rs]: https://crates.io/crates/preflate-rs
