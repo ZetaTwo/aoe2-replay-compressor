@@ -125,6 +125,9 @@ multi-chapter sample.
   - Per action type, transposing the common prefix bytes into byte columns:
     −5.7% on the action stream, only about 0.3% of total output. The user chose
     to leave it out.
+  - xz settings for 4-byte data (`lc=0,lp=2,pb=2`): +1.7%, because the body is
+    mostly unaligned header bytes. The best setting tried, `lc=4,pb=0`, gains
+    only 0.6%.
   - LEB128 varints instead of u32: for action lengths and `world_time`
     deltas, and in place of byte planes for the viewlock and checksum delta
     columns. Per stream it changes size by −2.4% to +2.6%. Net over the corpus:
@@ -133,6 +136,40 @@ multi-chapter sample.
     that zstd matches on.
 - **xz -9e** is about 10% smaller than zstd-19 on the re-encoded body, roughly 4×
   slower to encode, and about as fast to decode. zstd stays the default.
+
+### Reference header across game versions
+
+Tested on 47 distinct replays: 2–10 per build, 14 builds from 2024-11 to 2026-11,
+4 from each tournament folder in the bucket. Each first-chapter header was
+compressed with zstd-19 against a single reference header (`--patch-from`), and
+the size compared with zstd-19 alone. Lower is better.
+
+- **Same build:** 21–55% of the standalone size, typically 30–45%.
+- **The builds fall into eras** in which a reference stays good (about 30–50%):
+  128442–133431 (2024-11 to 2025-02), 141935–147949 (2025-04 to 2025-07),
+  155976–162286 (2025-09 to 2026-02), 170934–180059 (2026-03 to 2026-07), and
+  188329 (2026-11). The eras presumably match major game patches.
+- **Across eras:** 60–90%. A stale reference still saves 10–40%, and the
+  further apart the builds, the less it saves.
+- It is roughly symmetric: a newer reference helps an older target about as much
+  as the other way round.
+- **Takeaway:** ship one reference per era and pick the nearest build. A new era
+  every 2–4 months means updating the references at about that rate. Older
+  files stay decodable as long as old references are kept, so the container
+  must record which reference it used. Same-series archives (−20%, see above)
+  need no references at all.
+
+Scripts used: `refheader.py` and `refbuild.py`, written during the session and not
+kept in the repo. They decompress the first chapter header, dedupe by SHA-256,
+read the build (u32 at null-terminator + 9 of the inflated header), and take the
+date from the Discord snowflake in the archive name:
+`((id >> 22) + 1420070400000) / 1000`.
+
+### Same-series compression
+
+Compressing a match's 2–3 re-encoded bodies as one stream, compared with
+compressing them one by one: −20% with both zstd-19 and xz (13 games, 5
+matches). All 13 games from different matches in one stream: −31%.
 
 ## Future work, by expected value
 
