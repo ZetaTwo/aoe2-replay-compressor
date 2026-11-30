@@ -14,6 +14,10 @@ use crate::replay::CommandKind;
 /// Current container format version.
 pub const FORMAT_VERSION: u8 = 1;
 
+/// [`FileHeader::flags`] bit: headers may be re-deflated, so decoded replays
+/// can differ from the originals; every entry carries a content hash.
+pub const FLAG_CONTENT_HASH: u8 = 1;
+
 /// Uncompressed file header: format, compressor and an index of the replays.
 #[binrw]
 #[brw(little, magic = b"A2RC")]
@@ -21,7 +25,7 @@ pub const FORMAT_VERSION: u8 = 1;
 pub struct FileHeader {
     /// Format version, see [`FORMAT_VERSION`].
     pub version: u8,
-    /// Feature flags; must be 0 in this version.
+    /// Feature flags: 0 or [`FLAG_CONTENT_HASH`].
     pub flags: u8,
     /// Body compressor, stored as one byte (0 = zstd, 1 = xz).
     #[br(try_map = Codec::from_byte)]
@@ -30,13 +34,14 @@ pub struct FileHeader {
     #[bw(try_calc = u32::try_from(entries.len()))]
     count: u32,
     /// The replays, in the order their bodies appear in the stream.
-    #[br(count = count)]
+    #[br(count = count, args { inner: (flags & FLAG_CONTENT_HASH != 0,) })]
     pub entries: Vec<EntryHeader>,
 }
 
 /// Index entry for one replay in a file.
 #[binrw]
 #[brw(little)]
+#[br(import(content_hash: bool))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryHeader {
     #[bw(try_calc = u16::try_from(name.len()))]
@@ -50,6 +55,10 @@ pub struct EntryHeader {
     pub original_len: u64,
     /// Length of this replay's [`Body`] in the decompressed stream.
     pub body_len: u64,
+    /// SHA-256 of the replay's content with chapter headers inflated (see
+    /// `content_sha256`); present when the file has [`FLAG_CONTENT_HASH`].
+    #[br(if(content_hash))]
+    pub content_sha256: Option<[u8; 32]>,
 }
 
 /// The transposed replay.
@@ -106,6 +115,10 @@ pub enum StoredHeader {
         /// Preflate reconstruction data.
         corrections: Blob,
     },
+    /// Inflated plain text only; decoding deflates it again, which gives
+    /// different bytes with the same content.
+    #[brw(magic = 2u8)]
+    Plain(Blob),
 }
 
 /// Payloads of one command kind, concatenated in order.

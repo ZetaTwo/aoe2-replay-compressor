@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::internals::{compress, transpose_bytes};
 use aoe2_replay_compressor::replay::END_MARKER;
 use aoe2_replay_compressor::{
-    Compression, Options, decode, decode_collection, encode, encode_collection,
+    Compression, HeaderMode, Options, content_sha256, decode, decode_collection, encode,
+    encode_collection,
 };
 use rayon::prelude::*;
 use tracing::{info, warn};
@@ -36,6 +37,16 @@ const METHODS: [(&str, Compression); 4] = [
     ),
     ("xz-9e", Compression::Xz { level: 9 }),
 ];
+
+/// Whether a decoded replay matches its original under `options`: byte for
+/// byte, or by content when headers are re-deflated.
+fn same_replay(decoded: &[u8], original: &[u8], options: &Options) -> bool {
+    if options.headers == HeaderMode::Redeflate {
+        content_sha256(decoded) == content_sha256(original)
+    } else {
+        decoded == original
+    }
+}
 
 /// Steps compiled into this build, as a column label.
 const STEPS: &str = if cfg!(feature = "delta") {
@@ -84,17 +95,17 @@ fn measure(method: Compression, data: &[u8]) -> Result<Sample> {
     })
 }
 
-fn bench_file(path: &Path) -> Result<FileResult> {
+fn bench_file(path: &Path, options: &Options) -> Result<FileResult> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let start = Instant::now();
-    let encoded = encode(&data, Options::default())?;
+    let encoded = encode(&data, *options)?;
     let encode_time = start.elapsed();
     let start = Instant::now();
-    if decode(&encoded)? != data {
+    if !same_replay(&decode(&encoded)?, &data, options) {
         bail!("round trip mismatch for {}", path.display());
     }
     let decode_time = start.elapsed();
-    let inputs = [data.clone(), transpose_bytes(&data, &Options::default())?];
+    let inputs = [data.clone(), transpose_bytes(&data, options)?];
 
     let mut result = FileResult {
         name: path
@@ -166,16 +177,16 @@ fn pct(part: u64, whole: u64) -> f64 {
 }
 
 /// Runs the benchmark and prints per-file and total tables.
-pub fn run(paths: &[PathBuf]) -> Result<()> {
+pub fn run(paths: &[PathBuf], options: &Options) -> Result<()> {
     let files = collect_files(paths)?;
     if files.is_empty() {
         bail!("no replay files found");
     }
     let results = files
         .par_iter()
-        .map(|f| bench_file(f))
+        .map(|f| bench_file(f, options))
         .collect::<Result<Vec<_>>>()?;
-    let together = bench_collection(&files)?;
+    let together = bench_collection(&files, options)?;
 
     const Z19: usize = 1; // zstd-19 in METHODS
     const LAST: usize = VARIANTS.len() - 1;
@@ -248,7 +259,7 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
 }
 
 /// Encodes all files as one collection, verifies it and returns its size.
-fn bench_collection(files: &[PathBuf]) -> Result<u64> {
+fn bench_collection(files: &[PathBuf], options: &Options) -> Result<u64> {
     let datas = files
         .iter()
         .map(|f| std::fs::read(f).with_context(|| format!("reading {}", f.display())))
@@ -259,9 +270,13 @@ fn bench_collection(files: &[PathBuf]) -> Result<u64> {
         .zip(&datas)
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
-    let encoded = encode_collection(&replays, Options::default())?;
+    let encoded = encode_collection(&replays, *options)?;
     let decoded = decode_collection(&encoded)?;
-    if decoded.iter().map(|e| &e.data).ne(datas.iter()) {
+    if !decoded
+        .iter()
+        .zip(&datas)
+        .all(|(e, d)| same_replay(&e.data, d, options))
+    {
         bail!("collection round trip mismatch");
     }
     Ok(encoded.len() as u64)
@@ -295,7 +310,7 @@ impl std::ops::AddAssign for SeriesResult {
     }
 }
 
-fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
+fn bench_series(files: &[PathBuf], options: &Options) -> Result<SeriesResult> {
     let datas = files
         .iter()
         .map(|f| std::fs::read(f).with_context(|| format!("reading {}", f.display())))
@@ -309,8 +324,8 @@ fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
         ..Default::default()
     };
     for (file, data) in files.iter().zip(&datas) {
-        let encoded = encode(data, Options::default())?;
-        if decode(&encoded)? != *data {
+        let encoded = encode(data, *options)?;
+        if !same_replay(&decode(&encoded)?, data, options) {
             bail!("round trip mismatch for {}", file.display());
         }
         result.original += data.len() as u64;
@@ -323,11 +338,11 @@ fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
         .zip(&datas)
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
-    let encoded = encode_collection(&replays, Options::default())?;
-    if decode_collection(&encoded)?
+    let encoded = encode_collection(&replays, *options)?;
+    if !decode_collection(&encoded)?
         .iter()
-        .map(|e| &e.data)
-        .ne(datas.iter())
+        .zip(&datas)
+        .all(|(e, d)| same_replay(&e.data, d, options))
     {
         bail!("collection round trip mismatch for {}", files[0].display());
     }
@@ -338,7 +353,7 @@ fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
 
 /// Benchmarks each subdirectory of `roots` as a series and prints totals
 /// grouped by the number of games per series.
-pub fn run_series(roots: &[PathBuf]) -> Result<()> {
+pub fn run_series(roots: &[PathBuf], options: &Options) -> Result<()> {
     let mut series = Vec::new();
     for root in roots {
         for entry in
@@ -358,7 +373,7 @@ pub fn run_series(roots: &[PathBuf]) -> Result<()> {
     }
     let results = series
         .par_iter()
-        .map(|files| bench_series(files))
+        .map(|files| bench_series(files, options))
         .collect::<Result<Vec<_>>>()?;
 
     let mut by_games: std::collections::BTreeMap<usize, (usize, SeriesResult)> = Default::default();

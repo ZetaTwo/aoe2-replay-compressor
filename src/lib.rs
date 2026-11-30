@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tracing::debug;
 
 pub use codec::{Codec, Compression};
-use container::{Body, EntryHeader, FORMAT_VERSION, FileHeader};
+use container::{Body, EntryHeader, FLAG_CONTENT_HASH, FORMAT_VERSION, FileHeader};
 use rayon::prelude::*;
 
 /// Errors from encoding or decoding.
@@ -62,6 +62,17 @@ pub enum Error {
         /// Hash of the decoded output, in hex.
         actual: String,
     },
+    /// The decoded replay does not have the original content (for files
+    /// encoded with [`HeaderMode::Redeflate`]).
+    #[error("{name:?}: decoded content hash {actual} does not match original {expected}")]
+    ContentMismatch {
+        /// Name of the replay.
+        name: String,
+        /// Content hash recorded in the header, in hex.
+        expected: String,
+        /// Content hash of the decoded output, in hex.
+        actual: String,
+    },
     /// Binary (de)serialization failed; the source has the details.
     #[error("binary format error")]
     Binary(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -90,6 +101,24 @@ impl Error {
     }
 }
 
+/// How chapter headers, the bulk of an encoded replay, are stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeaderMode {
+    /// As the original deflate bytes. Fastest, but compresses poorly.
+    Raw,
+    /// Inflated, plus preflate corrections that recreate the original deflate
+    /// bytes exactly. Decoded replays are byte-identical to the originals.
+    #[default]
+    Preflate,
+    /// Inflated only; decoding deflates the headers again. Smaller and faster
+    /// than [`HeaderMode::Preflate`], but decoded replays are not
+    /// byte-identical: their headers are a different deflate stream of the
+    /// same content, and chapter offsets move to match. Decoding verifies
+    /// [`content_sha256`] instead of the original hash.
+    Redeflate,
+}
+
 /// Settings for [`encode`].
 ///
 /// Start from [`Options::default`] or [`Options::new`] and adjust with the
@@ -99,16 +128,17 @@ impl Error {
 pub struct Options {
     /// How the container body is compressed.
     pub compression: Compression,
-    /// Store chapter headers inflated (via preflate) where that is lossless.
-    pub inflate_headers: bool,
+    /// How chapter headers are stored.
+    pub headers: HeaderMode,
 }
 
 impl Options {
-    /// Options with the given compressor and all re-encoding steps enabled.
+    /// Options with the given compressor, lossless header inflation and all
+    /// compiled-in re-encoding steps.
     pub fn new(compression: Compression) -> Self {
         Self {
             compression,
-            inflate_headers: true,
+            headers: HeaderMode::default(),
         }
     }
 
@@ -119,10 +149,10 @@ impl Options {
         self
     }
 
-    /// Sets whether chapter headers are stored inflated.
+    /// Sets how chapter headers are stored.
     #[must_use]
-    pub fn with_inflate_headers(mut self, inflate_headers: bool) -> Self {
-        self.inflate_headers = inflate_headers;
+    pub fn with_headers(mut self, headers: HeaderMode) -> Self {
+        self.headers = headers;
         self
     }
 }
@@ -194,19 +224,21 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
         .par_iter()
         .map(|(_, data)| transpose_bytes(data, &options))
         .collect::<Result<Vec<_>, _>>()?;
+    let lossy = options.headers == HeaderMode::Redeflate;
     let entries = replays
-        .iter()
+        .par_iter()
         .zip(&bodies)
         .map(|((name, data), body)| EntryHeader {
             name: name.as_bytes().to_vec(),
             sha256: Sha256::digest(data).into(),
             original_len: data.len() as u64,
             body_len: body.len() as u64,
+            content_sha256: lossy.then(|| content_sha256(data)),
         })
         .collect();
     let header = FileHeader {
         version: FORMAT_VERSION,
-        flags: 0,
+        flags: if lossy { FLAG_CONTENT_HASH } else { 0 },
         compression: options.compression.codec(),
         entries,
     };
@@ -224,6 +256,44 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
     Ok(encoded)
 }
 
+/// SHA-256 of a replay's content: its chapters with headers inflated, its
+/// commands and any unparsed bytes, but not the deflate encoding of the
+/// headers or the chapter offsets that depend on it.
+///
+/// Two replays with the same content hash differ at most in how their
+/// headers are compressed. This is what decoding verifies for files encoded
+/// with [`HeaderMode::Redeflate`].
+pub fn content_sha256(replay: &[u8]) -> [u8; 32] {
+    fn blob(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let parsed = replay::parse(replay);
+    let mut hasher = Sha256::new();
+    hasher.update(b"aoe2 replay content v1");
+    hasher.update((parsed.chapters.len() as u64).to_le_bytes());
+    for chapter in &parsed.chapters {
+        match header::inflate_plain(chapter.zheader) {
+            Some(plain) => {
+                hasher.update([1]);
+                blob(&mut hasher, &plain);
+            }
+            None => {
+                hasher.update([0]);
+                blob(&mut hasher, chapter.zheader);
+            }
+        }
+        hasher.update((chapter.commands.len() as u64).to_le_bytes());
+        for command in &chapter.commands {
+            hasher.update([command.kind.to_byte()]);
+            blob(&mut hasher, command.payload);
+        }
+        blob(&mut hasher, chapter.tail);
+    }
+    blob(&mut hasher, parsed.trailing);
+    hasher.finalize().into()
+}
+
 /// The index of an encoded file: what it holds, read without decompressing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -232,6 +302,9 @@ pub struct Index {
     pub format_version: u8,
     /// Compressor of the replay data.
     pub codec: Codec,
+    /// Whether decoding gives byte-identical originals. False for files
+    /// encoded with [`HeaderMode::Redeflate`].
+    pub exact: bool,
     /// The replays, in stored order.
     pub entries: Vec<IndexEntry>,
 }
@@ -246,6 +319,8 @@ pub struct IndexEntry {
     pub original_len: u64,
     /// SHA-256 of the original replay.
     pub sha256: [u8; 32],
+    /// [`content_sha256`] of the original replay, for inexact files.
+    pub content_sha256: Option<[u8; 32]>,
 }
 
 /// Reads the index of an encoded file without decompressing it.
@@ -259,6 +334,7 @@ pub fn read_index(encoded: &[u8]) -> Result<Index, Error> {
     Ok(Index {
         format_version: header.version,
         codec: header.compression,
+        exact: header.flags & FLAG_CONTENT_HASH == 0,
         entries: header
             .entries
             .into_iter()
@@ -266,6 +342,7 @@ pub fn read_index(encoded: &[u8]) -> Result<Index, Error> {
                 name: String::from_utf8_lossy(&e.name).into_owned(),
                 original_len: e.original_len,
                 sha256: e.sha256,
+                content_sha256: e.content_sha256,
             })
             .collect(),
     })
@@ -286,7 +363,7 @@ fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
     if header.version != FORMAT_VERSION {
         return Err(Error::UnsupportedVersion(header.version));
     }
-    if header.flags != 0 {
+    if header.flags & !FLAG_CONTENT_HASH != 0 {
         return Err(Error::UnsupportedFlags(header.flags));
     }
     let offset = usize::try_from(cursor.position()).map_err(|_| Error::Truncated)?;
@@ -308,6 +385,10 @@ pub fn decode(encoded: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// Decodes every replay in a file, verifying each against its stored hash.
+///
+/// Replays are byte-identical to the originals unless the file was encoded
+/// with [`HeaderMode::Redeflate`] (see [`Index::exact`]); then each is
+/// verified against its [`content_sha256`].
 ///
 /// # Errors
 ///
@@ -343,6 +424,17 @@ fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
     let body = Body::read(&mut Cursor::new(body)).map_err(Error::from_binrw)?;
     let data = transpose::untranspose(&body)?;
 
+    if let Some(expected) = entry.content_sha256 {
+        let actual = content_sha256(&data);
+        if actual != expected {
+            return Err(Error::ContentMismatch {
+                name,
+                expected: hex(&expected),
+                actual: hex(&actual),
+            });
+        }
+        return Ok(Entry { name, data });
+    }
     if data.len() as u64 != entry.original_len {
         return Err(Error::LengthMismatch {
             name,
@@ -445,6 +537,69 @@ mod tests {
         assert!(matches!(decode(&encoded), Err(Error::EntryCount(3))));
     }
 
+    fn deflate(data: &[u8], level: u32) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn redeflate_keeps_content_and_relayouts_chapters() {
+        let z1 = deflate(&b"first chapter header ".repeat(400), 1);
+        let z2 = deflate(&b"second ".repeat(300), 9);
+        let file = build_replay(&[
+            (&z1, all_kinds()),
+            (b"not deflate", all_kinds()),
+            (&z2, all_kinds()),
+        ]);
+        assert!(
+            read_index(&encode(&file, Options::default()).unwrap())
+                .unwrap()
+                .exact
+        );
+
+        let options = Options::default().with_headers(HeaderMode::Redeflate);
+        let encoded = encode(&file, options).unwrap();
+        let index = read_index(&encoded).unwrap();
+        assert!(!index.exact);
+        assert_eq!(index.entries[0].content_sha256, Some(content_sha256(&file)));
+
+        let decoded = decode(&encoded).unwrap();
+        assert_ne!(
+            decoded, file,
+            "level 1 header should be re-deflated differently"
+        );
+        assert_eq!(content_sha256(&decoded), content_sha256(&file));
+        let (before, after) = (replay::parse(&file), replay::parse(&decoded));
+        assert_eq!(after.chapters.len(), 3);
+        assert!(after.trailing.is_empty());
+        for (a, b) in before.chapters.iter().zip(&after.chapters) {
+            assert_eq!(a.commands, b.commands);
+        }
+        assert_eq!(after.chapters[1].zheader, b"not deflate");
+
+        let tampered = edit_header(&encoded, |h| {
+            h.entries[0].content_sha256.as_mut().unwrap()[0] ^= 0xFF;
+        });
+        assert!(matches!(
+            decode(&tampered),
+            Err(Error::ContentMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn content_hash_ignores_only_header_compression() {
+        let plain = b"some header ".repeat(100);
+        let a = build_replay(&[(&deflate(&plain, 1), all_kinds())]);
+        let b = build_replay(&[(&deflate(&plain, 9), all_kinds())]);
+        let c = build_replay(&[(&deflate(&plain, 9), [all_kinds(), all_kinds()].concat())]);
+        assert_ne!(a, b);
+        assert_eq!(content_sha256(&a), content_sha256(&b));
+        assert_ne!(content_sha256(&b), content_sha256(&c));
+    }
+
     #[test]
     fn empty_collection_round_trips() {
         let encoded = encode_collection(&[], Options::default()).unwrap();
@@ -475,8 +630,8 @@ mod tests {
             Err(Error::UnsupportedVersion(2))
         ));
         encoded[4] = FORMAT_VERSION;
-        encoded[5] = 1;
-        assert!(matches!(decode(&encoded), Err(Error::UnsupportedFlags(1))));
+        encoded[5] = 2;
+        assert!(matches!(decode(&encoded), Err(Error::UnsupportedFlags(2))));
         encoded[5] = 0;
         encoded[6] = 7; // compressor id
         assert!(matches!(
@@ -487,11 +642,11 @@ mod tests {
 
     #[test]
     fn options_builder_sets_fields() {
-        let options = Options::new(Compression::Xz { level: 6 }).with_inflate_headers(false);
+        let options = Options::new(Compression::Xz { level: 6 }).with_headers(HeaderMode::Raw);
         assert_eq!(options.compression, Compression::Xz { level: 6 });
-        assert!(!options.inflate_headers);
+        assert_eq!(options.headers, HeaderMode::Raw);
         let options = options.with_compression(Compression::default());
-        assert_eq!(options, Options::default().with_inflate_headers(false));
+        assert_eq!(options, Options::default().with_headers(HeaderMode::Raw));
     }
 
     #[test]

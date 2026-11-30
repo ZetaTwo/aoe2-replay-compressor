@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use aoe2_replay_compressor::internals::{StoredHeader, transpose};
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::{
-    Compression, Entry, Options, decode, decode_collection, encode, encode_collection,
+    Compression, Entry, HeaderMode, Options, content_sha256, decode, decode_collection, encode,
+    encode_collection,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -96,6 +97,10 @@ fn regenerate_golden_fixtures() {
         "g1-xz.a2rc",
         &encode(&g1, Options::new(Compression::Xz { level: 6 })).unwrap(),
     );
+    write(
+        "g1-redeflate.a2rc",
+        &encode(&g1, Options::default().with_headers(HeaderMode::Redeflate)).unwrap(),
+    );
     let series = encode_collection(&[(SERIES[0], &g1), (SERIES[1], &g2)], Options::default());
     write("series-zstd.a2rc", &series.unwrap());
 }
@@ -116,6 +121,15 @@ fn single_replay_fixtures_decode() {
     let g1 = read("g1.aoe2record");
     assert_eq!(decode(&read("g1-zstd.a2rc")).unwrap(), g1);
     assert_eq!(decode(&read("g1-xz.a2rc")).unwrap(), g1);
+}
+
+#[test]
+fn redeflate_fixture_decodes_to_the_same_content() {
+    // Re-deflated headers may change with the deflate implementation, so this
+    // checks content rather than bytes; decode itself verifies it as well.
+    let g1 = read("g1.aoe2record");
+    let decoded = decode(&read("g1-redeflate.a2rc")).unwrap();
+    assert_eq!(content_sha256(&decoded), content_sha256(&g1));
 }
 
 #[test]

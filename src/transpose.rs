@@ -15,18 +15,12 @@ use crate::{Error, Options, delta, header};
 
 /// Builds the container body for a replay.
 ///
-/// Chapter headers are inflated if `options.inflate_headers` is set.
+/// Chapter headers are stored as `options.headers` asks.
 pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
     let headers: Vec<StoredHeader> = replay
         .chapters
         .par_iter()
-        .map(|c| {
-            if options.inflate_headers {
-                header::store(c.zheader)
-            } else {
-                StoredHeader::Raw(c.zheader.into())
-            }
-        })
+        .map(|c| header::store(c.zheader, options.headers))
         .collect();
 
     let (chapters, types, streams) = if cfg!(feature = "transpose") {
@@ -131,7 +125,11 @@ fn transform_stream(_kind: CommandKind, data: Vec<u8>) -> (delta::Transform, Vec
     (delta::Transform::Raw, data)
 }
 
-/// Rebuilds the original replay bytes from a transposed body.
+/// Rebuilds the replay bytes from a transposed body.
+///
+/// The result is the original replay unless a header is stored as
+/// [`StoredHeader::Plain`]. Such headers are deflated again, so their length
+/// changes, and every chapter's offsets are recomputed from the new layout.
 ///
 /// # Errors
 ///
@@ -153,7 +151,12 @@ pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
 
     let mut out = Vec::with_capacity(body_size_hint(body, &headers));
     let mut types = body.types.bytes.iter();
+    let relayout = body
+        .chapters
+        .iter()
+        .any(|c| matches!(c.header, StoredHeader::Plain(_)));
     for (chapter, zheader) in body.chapters.iter().zip(&headers) {
+        let start = out.len();
         out.extend_from_slice(&chapter.header_end.to_le_bytes());
         out.extend_from_slice(&chapter.next_chapter.to_le_bytes());
         out.extend_from_slice(zheader);
@@ -175,6 +178,18 @@ pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
             *stream = rest;
         }
         out.extend_from_slice(&chapter.tail.bytes);
+        if relayout {
+            let offset =
+                |n: usize| u32::try_from(n).map_err(|_| Error::Malformed("replay exceeds 4 GiB"));
+            let header_end = offset(start + 8 + zheader.len())?;
+            // 0 marks the last chapter; otherwise the next one starts here.
+            let next_chapter = match chapter.next_chapter {
+                0 => 0,
+                _ => offset(out.len())?,
+            };
+            out[start..start + 4].copy_from_slice(&header_end.to_le_bytes());
+            out[start + 4..start + 8].copy_from_slice(&next_chapter.to_le_bytes());
+        }
     }
     out.extend_from_slice(&body.trailing.bytes);
 
@@ -208,7 +223,7 @@ mod tests {
             level: 3,
             long_window: false,
         },
-        inflate_headers: false,
+        headers: crate::HeaderMode::Raw,
     };
 
     #[test]

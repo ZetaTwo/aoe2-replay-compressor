@@ -22,6 +22,16 @@ stream of game commands. The encoder:
 
 Anything it does not recognise is stored unchanged, so any input round-trips.
 
+### Same content instead of same bytes
+
+If you only need replays that hold the same game, not the identical file, the
+redeflate header mode skips preflate. It stores only the decompressed headers.
+When decoding, it compresses them again with ordinary deflate, which produces
+different bytes for the same header content. The chapter offsets are adjusted
+to match. Decoding checks a SHA-256 of the replay's content (headers
+decompressed) instead of the hash of the original file. On the 16-replay
+sample, files are 16% smaller one by one and 22% smaller as one collection.
+
 ## Command-line tool
 
 ```sh
@@ -29,6 +39,7 @@ cargo install --path .
 
 aoe2-replay-compressor encode game.aoe2record            # writes game.aoe2record.a2rc
 aoe2-replay-compressor encode -c xz game.aoe2record      # smaller, slower
+aoe2-replay-compressor encode --headers redeflate game.aoe2record  # same content, not same bytes
 aoe2-replay-compressor decode game.aoe2record.a2rc       # writes game.aoe2record
 aoe2-replay-compressor encode g1.aoe2record g2.aoe2record g3.aoe2record -o series.a2rc
 aoe2-replay-compressor decode series.a2rc                # writes series/g1.aoe2record, ...
@@ -67,6 +78,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+For the redeflate mode, use `Options::default().with_headers(HeaderMode::Redeflate)`.
+`content_sha256` computes the content hash that decoding checks, so you can
+compare a decoded replay with its original.
 
 The replay parser is public too:
 

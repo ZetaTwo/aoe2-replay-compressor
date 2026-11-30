@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::{self, CommandKind};
 use aoe2_replay_compressor::{
-    Compression, Options, decode_collection, encode_collection, read_index,
+    Compression, HeaderMode, Options, decode_collection, encode_collection, read_index,
 };
 use clap::{Parser, Subcommand};
 use tracing::info;
@@ -33,6 +33,26 @@ enum Compressor {
     Xz,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Headers {
+    /// Keep the original deflate bytes.
+    Raw,
+    /// Inflate, keeping preflate data to restore the exact original bytes.
+    Preflate,
+    /// Inflate and deflate again on decode; same content, different bytes.
+    Redeflate,
+}
+
+impl From<Headers> for HeaderMode {
+    fn from(headers: Headers) -> Self {
+        match headers {
+            Headers::Raw => Self::Raw,
+            Headers::Preflate => Self::Preflate,
+            Headers::Redeflate => Self::Redeflate,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Re-encode and compress one replay, or several together into one file.
@@ -55,9 +75,10 @@ enum Command {
         /// Disable zstd long-distance matching.
         #[arg(long)]
         no_long: bool,
-        /// Keep chapter headers as raw deflate instead of inflating them.
-        #[arg(long)]
-        no_inflate: bool,
+        /// How to store chapter headers. `redeflate` is smaller but decodes to
+        /// replays whose headers are compressed differently (same content).
+        #[arg(long, value_enum, default_value_t = Headers::Preflate)]
+        headers: Headers,
         /// Overwrite the output if it exists.
         #[arg(short, long)]
         force: bool,
@@ -88,6 +109,9 @@ enum Command {
         /// compare encoding its games one by one with encoding them together.
         #[arg(long)]
         series: bool,
+        /// How to store chapter headers.
+        #[arg(long, value_enum, default_value_t = Headers::Preflate)]
+        headers: Headers,
     },
 }
 
@@ -101,7 +125,7 @@ fn main() -> Result<()> {
             compressor,
             level,
             no_long,
-            no_inflate,
+            headers,
             force,
         } => {
             let output = match (output, inputs.as_slice()) {
@@ -128,7 +152,7 @@ fn main() -> Result<()> {
                     Compression::Xz { level }
                 }
             };
-            let options = Options::new(compression).with_inflate_headers(!no_inflate);
+            let options = Options::new(compression).with_headers(headers.into());
             let replays = read_replays(&inputs)?;
             let refs: Vec<(&str, &[u8])> = replays
                 .iter()
@@ -167,12 +191,16 @@ fn main() -> Result<()> {
         Command::Inspect { input } => inspect(&read(&input)?)?,
         Command::Bench {
             paths,
-            series: false,
-        } => bench::run(&paths)?,
-        Command::Bench {
-            paths,
-            series: true,
-        } => bench::run_series(&paths)?,
+            series,
+            headers,
+        } => {
+            let options = Options::default().with_headers(headers.into());
+            if series {
+                bench::run_series(&paths, &options)?;
+            } else {
+                bench::run(&paths, &options)?;
+            }
+        }
     }
     Ok(())
 }
@@ -259,8 +287,13 @@ fn inspect(data: &[u8]) -> Result<()> {
         let codec = index.codec.name();
         let original: u64 = index.entries.iter().map(|e| e.original_len).sum();
         println!(
-            "re-encoded file: format {}, {codec}, {} replay(s), {} bytes ({:.1}% of {original})",
+            "re-encoded file: format {}, {codec}, {}, {} replay(s), {} bytes ({:.1}% of {original})",
             index.format_version,
+            if index.exact {
+                "exact"
+            } else {
+                "headers re-deflated"
+            },
             index.entries.len(),
             data.len(),
             100.0 * data.len() as f64 / original.max(1) as f64

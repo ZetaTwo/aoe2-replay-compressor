@@ -5,7 +5,8 @@ use std::path::Path;
 use aoe2_replay_compressor::internals::{StoredHeader, Transform, transpose};
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::{
-    Compression, Entry, Options, decode, decode_collection, encode, encode_collection,
+    Compression, Entry, HeaderMode, Options, content_sha256, decode, decode_collection, encode,
+    encode_collection, read_index,
 };
 
 #[test]
@@ -84,6 +85,18 @@ fn corpus_round_trips_losslessly() {
         });
         let encoded = encode(&data, options).unwrap();
         assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());
+
+        let redeflated = encode(&data, options.with_headers(HeaderMode::Redeflate)).unwrap();
+        assert!(redeflated.len() < encoded.len(), "{}", path.display());
+        let decoded = decode(&redeflated).unwrap();
+        assert_eq!(content_sha256(&decoded), content_sha256(&data));
+        let reparsed = replay::parse(&decoded);
+        assert!(reparsed.trailing.is_empty(), "{}", path.display());
+        assert_eq!(reparsed.chapters.len(), parsed.chapters.len());
+        for (a, b) in parsed.chapters.iter().zip(&reparsed.chapters) {
+            assert_eq!(a.commands, b.commands, "{}", path.display());
+            assert!(b.tail.is_empty(), "{}", path.display());
+        }
         checked += 1;
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
         all.push(Entry { name, data });
@@ -99,5 +112,8 @@ fn corpus_round_trips_losslessly() {
     });
     let encoded = encode_collection(&refs, options).unwrap();
     assert_eq!(decode_collection(&encoded).unwrap(), all);
+    let redeflated = encode_collection(&refs, options.with_headers(HeaderMode::Redeflate)).unwrap();
+    assert!(!read_index(&redeflated).unwrap().exact);
+    assert_eq!(decode_collection(&redeflated).unwrap().len(), all.len());
     eprintln!("round-tripped {checked} replays, one by one and as one collection");
 }

@@ -93,9 +93,25 @@ User-facing documentation lives in README.md.
   in `commands.rs` are only applied to payload slices that are already bounded.
 - **Never fail on input.** Unknown types, unframeable commands or non-replay files
   become a chapter `tail` or the body's `trailing` bytes, and are stored verbatim.
-- **Headers:** preflate's own verification is turned off; `header::inflate`
-  recreates the stream and compares it itself, falling back to the raw bytes. A
-  header with data after its deflate stream is also stored raw.
+- **Headers:** `HeaderMode` is `Raw`, `Preflate` (default) or `Redeflate`.
+  - In preflate mode, preflate's own verification is turned off.
+    `header::inflate` recreates the stream and compares it itself, falling back
+    to the raw bytes.
+  - In both modes, a header with data after its deflate stream is stored raw.
+- **Redeflate mode** (requested by the user as an alternative to preflate):
+  - It stores only the plain header (tag 2). Decoding deflates it with flate2
+    at level 6, the miniz_oxide backend.
+  - It is not byte-exact, so `untranspose` recomputes every chapter's
+    `header_end` and `next_chapter` whenever any header is tag 2.
+  - Verification uses `content_sha256`, which hashes the chapters with their
+    headers inflated, the command kinds and payloads, the tails and the
+    trailing bytes. Header deflate bytes and offsets are left out.
+  - Because the output depends on the deflate implementation, its golden test
+    checks content, not bytes.
+  - None of the multi-chapter sample's inflated headers contains a chapter
+    offset, so moving the chapters is safe as far as the format goes.
+  - The user has not yet confirmed that the game plays back re-deflated
+    replays.
 - **Decompression bounds:** zstd frames must declare their content size, and
   exactly that much is read. Bodies are capped at 4 GiB for both backends. The
   body can be much larger than the original, because inflated headers are about
@@ -123,10 +139,15 @@ User-facing documentation lives in README.md.
 
 All integers are little-endian. A blob is a `u32` length followed by the bytes.
 
-- **Uncompressed header:** `A2RC`, `u8` version, `u8` flags (must be 0), `u8`
-  compression (0 = zstd, 1 = xz), `u32` entry count. Each entry has a `u16`
-  name length and UTF-8 name (a file name, may be empty), a `[u8; 32]` SHA-256
-  of the original, a `u64` original length, and a `u64` body length.
+- **Uncompressed header:**
+  - `A2RC`, `u8` version, `u8` flags, `u8` compression (0 = zstd, 1 = xz),
+    `u32` entry count.
+  - Flags: bit 0 means the file was written in redeflate mode and every entry
+    carries a content hash. Any other bit is rejected. 0.1.1 decoders reject
+    any non-zero flags, so they refuse these files.
+  - Each entry has a `u16` name length and UTF-8 name (a file name, may be
+    empty), a `[u8; 32]` SHA-256 of the original, a `u64` original length, a
+    `u64` body length, and, with flag bit 0, a `[u8; 32]` content hash.
 - **One compressed stream** follows: the entries' bodies back to back. A single
   replay is just a collection of one. `decode` requires exactly one entry, and
   `decode_collection` returns all of them, each verified separately. The CLI
@@ -135,7 +156,8 @@ All integers are little-endian. A blob is a `u32` length followed by the bytes.
   that, later games no longer see the early ones.
 - **Each body:**
   - `u32` chapter count. Each chapter has `u32` header_end, `u32` next_chapter, a
-    header (a `u8` tag: 0 = raw blob, 1 = plain blob + corrections blob), `u32`
+    header (a `u8` tag: 0 = raw blob, 1 = plain blob + preflate corrections
+    blob, 2 = plain blob to re-deflate), `u32`
     command count, and a tail blob.
   - The trailing-bytes blob.
   - The type-stream blob.
@@ -155,6 +177,15 @@ multi-chapter sample.
   compresses to 130–230 KB. A replay's command stream compresses to 60–180 KB.
 - Plain zlib at levels 1–9 does not reproduce the game's deflate bytes, hence
   preflate.
+- **What preflate costs** (16-file sample, zstd-19-long):
+  - Preflate's corrections are 0.87 MB for 13.7 MB of deflated headers, and
+    they barely compress.
+  - Dropping them (redeflate mode) shrinks single files from 5.43 MB to
+    4.56 MB (−16%) and the collection from 3.57 MB to 2.78 MB (−22%).
+    Corrections do not share data across games, so collections gain more.
+  - Decoding CPU rises from 2.0 s to 2.8 s, for the deflate step and the
+    content-hash check.
+  - Re-deflated headers at level 6 total 12.8 MB, smaller than the game's own.
 - **Stream transforms** (sizes summed over the corpus):
 
   | Stream | Raw | Zigzag delta + byte planes |

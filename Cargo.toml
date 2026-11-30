@@ -30,6 +30,7 @@ cli = ["dep:anyhow", "dep:clap", "dep:tracing-subscriber"]
 anyhow = { version = "1.0.105", optional = true }
 binrw = "0.15.2"
 clap = { version = "4.6.10", features = ["derive"], optional = true }
+flate2 = "1.1.11"
 liblzma = "0.4.9"
 # Pinned: preflate correction data is stored in our files and its encoding
 # may change between preflate-rs versions. Upgrading needs a format bump.
@@ -40,9 +41,6 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"], optional = true }
 zstd = "0.14.5"
-
-[dev-dependencies]
-flate2 = "1.1.11"
 
 [lints.rust]
 missing_docs = "warn"
