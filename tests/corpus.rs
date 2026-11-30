@@ -1,0 +1,58 @@
+//! Round-trips every real replay under `testdata/` (see `scripts/fetch-testdata.sh`).
+
+use std::path::Path;
+
+use aoe2_replay_compressor::replay::{self, END_MARKER};
+use aoe2_replay_compressor::{Options, decode, encode};
+
+#[test]
+fn corpus_round_trips_losslessly() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        eprintln!("no testdata/ directory; skipping");
+        return;
+    };
+    let mut checked = 0;
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "aoe2record") {
+            continue;
+        }
+        let data = std::fs::read(&path).unwrap();
+        if !data.ends_with(&END_MARKER) {
+            eprintln!("skipping fake replay {}", path.display());
+            continue;
+        }
+
+        let parsed = replay::parse(&data);
+        assert!(
+            !parsed.chapters.is_empty(),
+            "{}: no chapters",
+            path.display()
+        );
+        assert!(
+            parsed.trailing.is_empty(),
+            "{}: trailing bytes",
+            path.display()
+        );
+        for chapter in &parsed.chapters {
+            assert!(
+                chapter.tail.is_empty(),
+                "{}: unframed chapter tail",
+                path.display()
+            );
+        }
+
+        let encoded = encode(
+            &data,
+            Options {
+                level: 3,
+                long_window: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());
+        checked += 1;
+    }
+    eprintln!("round-tripped {checked} replays");
+}
