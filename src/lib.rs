@@ -6,6 +6,7 @@
 //! compresses the result with zstd. [`decode`] reverses this and checks the
 //! output against the SHA-256 of the original.
 
+pub mod commands;
 pub mod container;
 pub mod delta;
 pub mod header;

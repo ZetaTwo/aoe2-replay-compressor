@@ -45,6 +45,18 @@ fn corpus_round_trips_losslessly() {
             );
         }
 
+        for command in parsed.chapters.iter().flat_map(|c| &c.commands) {
+            let typed = command
+                .parse()
+                .unwrap_or_else(|e| panic!("{}: {:?}: {e}", path.display(), command.kind));
+            assert_eq!(
+                typed.to_payload().unwrap(),
+                command.payload,
+                "{}",
+                path.display()
+            );
+        }
+
         let body = transpose(&parsed, &Options::default());
         for chapter in &body.chapters {
             assert!(

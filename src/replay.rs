@@ -1,7 +1,9 @@
 //! Parsing of the original `.aoe2record` layout into chapters and framed commands.
 //!
-//! Only the framing is understood: each command is split into its type and its
-//! raw payload bytes. Anything that cannot be framed is kept verbatim as a tail.
+//! Each command is split into its type and its raw payload bytes; typed
+//! payloads are in [`crate::commands`]. Framing only skips
+//! over bytes, so untrusted length fields never cause allocations. Anything
+//! that cannot be framed is kept verbatim as a tail.
 
 use binrw::io::Cursor;
 use binrw::{BinRead, binread};
