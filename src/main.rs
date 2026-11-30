@@ -52,9 +52,6 @@ enum Command {
         /// Keep chapter headers as raw deflate instead of inflating them.
         #[arg(long)]
         no_inflate: bool,
-        /// Store payload streams without delta/column transforms.
-        #[arg(long)]
-        no_delta: bool,
         /// Overwrite the output if it exists.
         #[arg(short, long)]
         force: bool,
@@ -94,7 +91,6 @@ fn main() -> Result<()> {
             level,
             no_long,
             no_inflate,
-            no_delta,
             force,
         } => {
             let output = output.unwrap_or_else(|| append_extension(&input, "a2rc"));
@@ -121,7 +117,6 @@ fn main() -> Result<()> {
             let options = Options {
                 compression,
                 inflate_headers: !no_inflate,
-                delta_streams: !no_delta,
             };
             let encoded = encode(&data, options).context("encoding")?;
             write(&output, &encoded, force)?;

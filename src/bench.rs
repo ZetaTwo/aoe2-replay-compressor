@@ -34,8 +34,17 @@ const METHODS: [(&str, Compression); 4] = [
     ("xz-9e", Compression::Xz { level: 9 }),
 ];
 
-/// What is fed to the compressors.
-const VARIANTS: [&str; 4] = ["plain", "transposed", "+preflate", "+delta"];
+/// Steps compiled into this build, as a column label.
+const STEPS: &str = if cfg!(feature = "delta") {
+    "+delta"
+} else if cfg!(feature = "transpose") {
+    "+transpose"
+} else {
+    "preflate"
+};
+
+/// What is fed to the compressors: the original file and the container body.
+const VARIANTS: [&str; 2] = ["plain", STEPS];
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Sample {
@@ -82,17 +91,7 @@ fn bench_file(path: &Path) -> Result<FileResult> {
         bail!("round trip mismatch for {}", path.display());
     }
     let decode_time = start.elapsed();
-    let layout = |inflate_headers, delta_streams| Options {
-        inflate_headers,
-        delta_streams,
-        ..Options::default()
-    };
-    let inputs = [
-        data.clone(),
-        transpose_bytes(&data, &layout(false, false))?,
-        transpose_bytes(&data, &layout(true, false))?,
-        transpose_bytes(&data, &layout(true, true))?,
-    ];
+    let inputs = [data.clone(), transpose_bytes(&data, &Options::default())?];
 
     let mut result = FileResult {
         name: path
@@ -229,7 +228,7 @@ pub fn run(paths: &[PathBuf]) -> Result<()> {
         );
     }
     println!(
-        "encode (zstd-19-long, all transforms): {} bytes, {:.1}% of original; encode {:.1}s, decode {:.1}s CPU",
+        "encode (zstd-19-long, {STEPS}): {} bytes, {:.1}% of original; encode {:.1}s, decode {:.1}s CPU",
         total.encoded,
         pct(total.encoded, total.original),
         total.encode_time.as_secs_f64(),

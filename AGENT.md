@@ -10,11 +10,18 @@ User-facing documentation lives in README.md.
   re-serializes exactly, that every header inflates, and that streams which
   support delta transforms get one. It is skipped if `testdata/` is missing.
 - `cargo clippy --all-targets` and `cargo fmt --check` must stay clean.
+- **Features:** `transpose` and `delta` (`delta` implies `transpose`), both on by
+  default. They only gate *encoding*: without `transpose`, each chapter's commands
+  go untouched into its `tail` blob (same container format). Decoding is never
+  gated, so every build decodes every file. Test all three combinations: default,
+  `--no-default-features`, and `--no-default-features --features transpose`.
 - `scripts/fetch-testdata.sh [count] [gs-prefix]` fills `testdata/` (gitignored)
   from `gs://aoe2-tournament-replays/tcc3/` by default, plus aoe2rec's 9-chapter
   sample `Fallingstar_vs_Eden_multichapter.aoe2record`.
-- `cargo run --release -- bench testdata` prints the benchmark tables in the README.
-  It takes about 2–3 minutes on 8 cores.
+- `cargo run --release -- bench testdata` compares the plain file with this
+  build's encoding. `scripts/bench-steps.sh` builds each feature set into
+  `target/steps-*` and prints the combined per-step table used in the README.
+  It takes about 5 minutes on 8 cores.
 - Explore new transforms with a throwaway Python script (zstd CLI, `python3 -I`)
   before implementing them in Rust. This is how all the numbers below were
   obtained.
@@ -91,6 +98,9 @@ All integers are little-endian. A blob is a `u32` length followed by the bytes.
 Measured with zstd-19 unless noted, on 15 TCC3 replays (G1b excluded) plus the
 multi-chapter sample.
 
+- **Per step** (zstd-19 totals, all 16 files): plain 21.7% → headers
+  decompressed 9.0% → + grouped by type 8.6% → + delta 8.0%. For xz -9e: 21.4% →
+  8.0% → 7.6% → 7.2%.
 - **Where the bytes are.** A deflated header is about 20% of a raw replay but
   close to 90% of a zstd-compressed replay. Inflated, a header is 3.7–7 MB and
   compresses to 130–230 KB. A replay's command stream compresses to 60–180 KB.

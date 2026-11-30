@@ -1,14 +1,19 @@
-//! Conversion between a parsed replay and the transposed [`Body`].
+//! Conversion between a parsed replay and the container [`Body`].
+//!
+//! With the `transpose` feature, commands are split into a type stream plus one
+//! payload stream per kind (delta-encoded with the `delta` feature). Without
+//! it, each chapter's commands are stored as one raw block. Decoding handles
+//! both layouts regardless of features.
 
 use rayon::prelude::*;
 
 use crate::container::{Body, ChapterMeta, StoredHeader, Stream};
-use crate::replay::{CommandKind, END_MARKER, Replay};
+use crate::replay::{Chapter, CommandKind, END_MARKER, Replay};
 use crate::{Error, Options, delta, header};
 
-/// Splits the replay's commands into a type stream plus one payload stream per kind.
+/// Builds the container body for a replay.
 ///
-/// Chapter headers are inflated and streams delta-encoded as `options` say.
+/// Chapter headers are inflated if `options.inflate_headers` is set.
 pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
     let headers: Vec<StoredHeader> = replay
         .chapters
@@ -22,6 +27,64 @@ pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
         })
         .collect();
 
+    let (chapters, types, streams) = if cfg!(feature = "transpose") {
+        split_commands(replay, headers)
+    } else {
+        keep_commands(replay, headers)
+    };
+
+    Body {
+        chapters,
+        trailing: replay.trailing.into(),
+        types: types.into(),
+        streams,
+    }
+}
+
+type Parts = (Vec<ChapterMeta>, Vec<u8>, Vec<Stream>);
+
+fn chapter_meta(
+    chapter: &Chapter<'_>,
+    header: StoredHeader,
+    n_commands: usize,
+    tail: Vec<u8>,
+) -> ChapterMeta {
+    ChapterMeta {
+        header_end: chapter.header_end,
+        next_chapter: chapter.next_chapter,
+        header,
+        n_commands: u32::try_from(n_commands)
+            .expect("commands are at least 4 bytes and chapters use u32 offsets"),
+        tail: tail.into(),
+    }
+}
+
+/// Stores each chapter's commands, in their original encoding, as its tail.
+fn keep_commands(replay: &Replay<'_>, headers: Vec<StoredHeader>) -> Parts {
+    let chapters = replay
+        .chapters
+        .iter()
+        .zip(headers)
+        .map(|(chapter, header)| {
+            let mut raw = Vec::new();
+            for command in &chapter.commands {
+                match command.kind {
+                    CommandKind::End => raw.extend_from_slice(&END_MARKER),
+                    kind => {
+                        raw.extend_from_slice(&u32::from(kind.to_byte()).to_le_bytes());
+                        raw.extend_from_slice(command.payload);
+                    }
+                }
+            }
+            raw.extend_from_slice(chapter.tail);
+            chapter_meta(chapter, header, 0, raw)
+        })
+        .collect();
+    (chapters, Vec::new(), Vec::new())
+}
+
+/// Splits the commands into a type stream and one payload stream per kind.
+fn split_commands(replay: &Replay<'_>, headers: Vec<StoredHeader>) -> Parts {
     let n_commands = replay.chapters.iter().map(|c| c.commands.len()).sum();
     let mut types = Vec::with_capacity(n_commands);
     let mut streams: [Vec<u8>; CommandKind::ALL.len()] = Default::default();
@@ -32,14 +95,12 @@ pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
             types.push(command.kind.to_byte());
             streams[command.kind.index()].extend_from_slice(command.payload);
         }
-        chapters.push(ChapterMeta {
-            header_end: chapter.header_end,
-            next_chapter: chapter.next_chapter,
+        chapters.push(chapter_meta(
+            chapter,
             header,
-            n_commands: u32::try_from(chapter.commands.len())
-                .expect("commands are at least 4 bytes and chapters use u32 offsets"),
-            tail: chapter.tail.into(),
-        });
+            chapter.commands.len(),
+            chapter.tail.to_vec(),
+        ));
     }
 
     let streams = CommandKind::ALL
@@ -47,11 +108,7 @@ pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
         .zip(streams)
         .filter(|(_, data)| !data.is_empty())
         .map(|(kind, data)| {
-            let (transform, data) = if options.delta_streams {
-                delta::forward(kind, &data)
-            } else {
-                (delta::Transform::Raw, data)
-            };
+            let (transform, data) = transform_stream(kind, data);
             Stream {
                 kind: kind.to_byte(),
                 transform: transform as u8,
@@ -59,13 +116,17 @@ pub fn transpose(replay: &Replay<'_>, options: &Options) -> Body {
             }
         })
         .collect();
+    (chapters, types, streams)
+}
 
-    Body {
-        chapters,
-        trailing: replay.trailing.into(),
-        types: types.into(),
-        streams,
-    }
+#[cfg(feature = "delta")]
+fn transform_stream(kind: CommandKind, data: Vec<u8>) -> (delta::Transform, Vec<u8>) {
+    delta::forward(kind, &data)
+}
+
+#[cfg(not(feature = "delta"))]
+fn transform_stream(_kind: CommandKind, data: Vec<u8>) -> (delta::Transform, Vec<u8>) {
+    (delta::Transform::Raw, data)
 }
 
 /// Rebuilds the original replay bytes from a transposed body.
@@ -149,20 +210,7 @@ mod tests {
             long_window: false,
         },
         inflate_headers: false,
-        delta_streams: false,
     };
-
-    #[test]
-    fn round_trips_with_delta_streams() {
-        let file = build_replay(&[(b"h", all_kinds().repeat(3))]);
-        let options = Options {
-            delta_streams: true,
-            ..RAW
-        };
-        let body = transpose(&replay::parse(&file), &options);
-        assert!(body.streams.iter().any(|s| s.transform != 0));
-        assert_eq!(untranspose(&body).unwrap(), file);
-    }
 
     #[test]
     fn round_trips_all_kinds_over_chapters() {
@@ -171,8 +219,22 @@ mod tests {
             (b"second", all_kinds()),
         ]);
         let body = transpose(&replay::parse(&file), &RAW);
-        assert_eq!(body.types.bytes.len(), 10);
         assert_eq!(untranspose(&body).unwrap(), file);
+    }
+
+    #[test]
+    fn layout_follows_features() {
+        let file = build_replay(&[(b"h", all_kinds().repeat(3))]);
+        let body = transpose(&replay::parse(&file), &RAW);
+        if cfg!(feature = "transpose") {
+            assert_eq!(body.types.bytes.len(), 24);
+            assert!(body.chapters[0].tail.bytes.is_empty());
+        } else {
+            assert!(body.types.bytes.is_empty() && body.streams.is_empty());
+            assert_eq!(body.chapters[0].tail.bytes.len(), all_kinds().len() * 3);
+        }
+        let transformed = body.streams.iter().any(|s| s.transform != 0);
+        assert_eq!(transformed, cfg!(feature = "delta"));
     }
 
     #[test]
@@ -190,6 +252,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "transpose")]
     fn rejects_inconsistent_streams() {
         let file = build_replay(&[(b"h", all_kinds())]);
         let mut body = transpose(&replay::parse(&file), &RAW);
@@ -198,9 +261,6 @@ mod tests {
 
         let mut body = transpose(&replay::parse(&file), &RAW);
         body.streams[0].data.bytes.push(0);
-        assert!(matches!(
-            untranspose(&body),
-            Err(Error::Malformed("payload stream not fully consumed"))
-        ));
+        assert!(untranspose(&body).is_err());
     }
 }

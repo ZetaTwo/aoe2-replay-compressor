@@ -67,9 +67,11 @@ fn corpus_round_trips_losslessly() {
         }
 
         assert!(
-            body.streams
-                .iter()
-                .all(|s| s.transform != 0 || !matches!(s.kind, 0..=3)),
+            !cfg!(feature = "delta")
+                || body
+                    .streams
+                    .iter()
+                    .all(|s| s.transform != 0 || !matches!(s.kind, 0..=3)),
             "{}: a delta-capable stream was stored raw",
             path.display()
         );

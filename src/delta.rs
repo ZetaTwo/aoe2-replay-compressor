@@ -56,6 +56,7 @@ fn column_spec(kind: CommandKind) -> Option<ColumnSpec> {
 }
 
 /// Transforms a payload stream, returning the transform used and its output.
+#[cfg(feature = "delta")]
 pub fn forward(kind: CommandKind, data: &[u8]) -> (Transform, Vec<u8>) {
     if let Some(spec) = column_spec(kind)
         && data.len().is_multiple_of(spec.words * 4)
@@ -70,7 +71,7 @@ pub fn forward(kind: CommandKind, data: &[u8]) -> (Transform, Vec<u8>) {
     (Transform::Raw, data.to_vec())
 }
 
-/// Reverses [`forward`].
+/// Reverses `forward` (available with the `delta` feature).
 ///
 /// # Errors
 ///
@@ -92,6 +93,7 @@ pub fn inverse(kind: CommandKind, transform: Transform, data: &[u8]) -> Result<V
     }
 }
 
+#[cfg(feature = "delta")]
 fn zigzag(v: u32) -> u32 {
     (v << 1) ^ (v as i32 >> 31) as u32
 }
@@ -100,6 +102,7 @@ fn unzigzag(v: u32) -> u32 {
     (v >> 1) ^ (v & 1).wrapping_neg()
 }
 
+#[cfg(feature = "delta")]
 fn word(data: &[u8], index: usize) -> u32 {
     let bytes = data[index * 4..index * 4 + 4]
         .try_into()
@@ -108,6 +111,7 @@ fn word(data: &[u8], index: usize) -> u32 {
 }
 
 /// Writes `values` as four byte planes (all low bytes first).
+#[cfg(feature = "delta")]
 fn push_planes(out: &mut Vec<u8>, values: &[u32]) {
     for shift in [0, 8, 16, 24] {
         out.extend(values.iter().map(|v| (v >> shift) as u8));
@@ -125,6 +129,7 @@ fn read_planes(planes: &[u8], n: usize) -> Vec<u32> {
     values
 }
 
+#[cfg(feature = "delta")]
 fn delta_encode(values: &mut [u32]) {
     let mut prev = 0u32;
     for v in values {
@@ -142,6 +147,7 @@ fn delta_decode(values: &mut [u32]) {
     }
 }
 
+#[cfg(feature = "delta")]
 fn columns_forward(spec: ColumnSpec, data: &[u8]) -> Vec<u8> {
     let n = data.len() / (spec.words * 4);
     let mut out = Vec::with_capacity(data.len());
@@ -177,6 +183,7 @@ fn columns_inverse(spec: ColumnSpec, data: &[u8]) -> Vec<u8> {
 }
 
 /// `u32 count`, each action without its `world_time`, then the delta column.
+#[cfg(feature = "delta")]
 fn action_forward(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len() + 4);
     out.extend_from_slice(&[0; 4]);
@@ -236,7 +243,7 @@ fn action_inverse(data: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "delta"))]
 mod tests {
     use super::*;
 

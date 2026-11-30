@@ -65,25 +65,30 @@ for command in replay.chapters.iter().flat_map(|c| &c.commands) {
 }
 ```
 
+Grouping and delta encoding are Cargo features, `transpose` and `delta`, both on
+by default. Turning them off only changes what `encode` produces: every build can
+decode every file.
+
 ## Benchmark
 
 These numbers come from 16 tournament replays, 67.9 MB in total. Each column
-shows the total compressed size and its share of the original size.
+adds one encoding step and shows the total compressed size, with its share of the
+original size.
 
-| Compressor | Original file | Re-encoded | Smaller by |
-|---|---|---|---|
-| zstd-19 | 14.7 MB (21.7%) | 5.5 MB (8.0%) | 63% |
-| xz -9e | 14.5 MB (21.4%) | 4.9 MB (7.2%) | 66% |
+| Compressor | Original file | Headers decompressed | + grouped by type | + delta encoded |
+|---|---|---|---|---|
+| zstd-19 | 14.7 MB (21.7%) | 6.1 MB (9.0%) | 5.8 MB (8.6%) | 5.5 MB (8.0%) |
+| xz -9e | 14.5 MB (21.4%) | 5.4 MB (8.0%) | 5.2 MB (7.6%) | 4.9 MB (7.2%) |
 
 Encoding takes about 4 seconds per replay, most of it spent on the headers.
 Decoding takes about 0.2 seconds.
 
 To reproduce, fetch the test replays (this needs access to the replay bucket)
-and run the benchmark:
+and run the benchmark. The script builds the tool once per step:
 
 ```sh
 scripts/fetch-testdata.sh
-cargo run --release -- bench testdata
+scripts/bench-steps.sh
 ```
 
 ## Acknowledgements

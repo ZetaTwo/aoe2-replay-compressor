@@ -7,6 +7,13 @@ description = "Lossless re-encoding of Age of Empires II: DE replays for better 
 license = "Apache-2.0"
 readme = "README.md"
 
+[features]
+default = ["delta"]
+# Group commands by type into separate streams.
+transpose = []
+# Delta-encode and column-split the per-type streams.
+delta = ["transpose"]
+
 [dependencies]
 anyhow = "1.0.105"
 binrw = "0.15.2"
