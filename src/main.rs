@@ -84,6 +84,10 @@ enum Command {
         /// Replay files or directories containing them.
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// Treat each subdirectory of the given directories as one series and
+        /// compare encoding its games one by one with encoding them together.
+        #[arg(long)]
+        series: bool,
     },
 }
 
@@ -164,7 +168,14 @@ fn main() -> Result<()> {
             }
         }
         Command::Inspect { input } => inspect(&read(&input)?)?,
-        Command::Bench { paths } => bench::run(&paths)?,
+        Command::Bench {
+            paths,
+            series: false,
+        } => bench::run(&paths)?,
+        Command::Bench {
+            paths,
+            series: true,
+        } => bench::run_series(&paths)?,
     }
     Ok(())
 }

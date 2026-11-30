@@ -4,8 +4,9 @@ Losslessly re-encodes Age of Empires II: Definitive Edition replay files
 (`.aoe2record`) so they compress much better. Decoding gives back the original
 file byte for byte, verified with a SHA-256 checksum.
 
-Replays shrink to about **8%** of their original size, against about 22% when
-compressed directly with zstd.
+Across a whole tournament, replays shrink to **6.6%** of their original size, or
+**5.1%** when each series is compressed together into one file. Compressing the
+replay files directly with zstd gives 14.9%.
 
 ## How it works
 
@@ -81,27 +82,45 @@ decode every file.
 
 ## Benchmark
 
-These numbers come from 16 tournament replays, 67.9 MB in total. Each column
-adds one encoding step and shows the total compressed size, with its share of the
-original size.
+### A whole tournament
 
-| Compressor | Original file | Headers decompressed | + grouped by type | + delta encoded |
+These results cover all of TCC3: 1,354 replays in 498 series, 6.45 GB in total.
+Fake replays and duplicate copies are excluded. Sizes are shares of the original
+size, and every replay was verified to decode byte for byte.
+
+| Games per series | Series | Replays | zstd-19 on the replay files | Encoded one by one | Encoded as a series | Series vs one by one |
+|---|---|---|---|---|---|---|
+| 2 | 226 | 452 | 15.1% | 6.7% | 5.5% | −17.3% |
+| 3 | 209 | 627 | 14.4% | 6.4% | 5.0% | −22.6% |
+| 4 | 35 | 140 | 15.6% | 6.9% | 4.9% | −29.2% |
+| 5 or more | 26 | 133 | 15.8% | 6.9% | 4.8% | −31.0% |
+| **All** (including 2 single games) | 498 | 1,354 | **14.9%** (961 MB) | **6.6%** (428 MB) | **5.1%** (331 MB) | **−22.5%** |
+
+Games in a series share most of their header data, so the longer the series,
+the more compressing it as one file helps. Encoding takes about 4 seconds of CPU
+time per replay, most of it spent on the headers. Decoding takes about 0.2
+seconds.
+
+### Gain per step
+
+On a smaller sample of 16 replays (67.9 MB), each column adds one encoding step:
+
+| Compressor | Replay files | Headers decompressed | + grouped by type | + delta encoded |
 |---|---|---|---|---|
-| zstd-19 | 14.7 MB (21.7%) | 6.1 MB (9.0%) | 5.8 MB (8.6%) | 5.5 MB (8.0%) |
-| xz -9e | 14.5 MB (21.4%) | 5.4 MB (8.0%) | 5.2 MB (7.6%) | 4.9 MB (7.2%) |
+| zstd-19 | 21.7% | 9.0% | 8.6% | 8.0% |
+| xz -9e | 21.4% | 8.0% | 7.6% | 7.2% |
 
-Encoding takes about 4 seconds per replay, most of it spent on the headers.
-Decoding takes about 0.2 seconds.
+### Reproducing
 
-Games that are compressed together share data, especially their headers. A
-three-game series in one file is about 20% smaller than three separate files,
-and 14 games from different matches together are 27% smaller. That brings the
-zstd-19 result from 7.9% to 5.8% of the original size.
-
-To reproduce, fetch the test replays (this needs access to the replay bucket)
-and run the benchmark. The script builds the tool once per step:
+Both benchmarks need access to the replay bucket.
 
 ```sh
+# A whole tournament, single files and series
+gsutil -m cp "gs://aoe2-tournament-replays/tcc3/*" raw/
+python3 -I scripts/prepare-series.py raw/ series/
+cargo run --release -- bench --series series/
+
+# Gain per step on a small sample (builds the tool once per step)
 scripts/fetch-testdata.sh
 scripts/bench-steps.sh
 ```

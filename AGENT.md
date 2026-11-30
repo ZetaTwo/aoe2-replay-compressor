@@ -181,6 +181,25 @@ implemented collections, `bench` on the 14 distinct testdata replays gives
 −26.5% (7.9% → 5.8% of the original size). Run `bench` without the G1b
 duplicates: identical files inflate the gain (−34% with them).
 
+### Full TCC3 benchmark (`bench --series`)
+
+All 494 zip archives plus the loose files: 1,354 replays in 498 series, 6.45 GB.
+326 fakes and 17 duplicates within a series were removed, and 2 rar archives
+were skipped (no extractor installed). `scripts/prepare-series.py` prepares the
+data. The run took 15.5 minutes on 8 cores and logged no warnings, so every
+replay parsed fully and every header inflated losslessly.
+
+| Games per series | Series | Replay files, zstd-19 | One by one | As one collection | Gain |
+|---|---|---|---|---|---|
+| 2 | 226 | 15.1% | 6.7% | 5.5% | −17.3% |
+| 3 | 209 | 14.4% | 6.4% | 5.0% | −22.6% |
+| 4 | 35 | 15.6% | 6.9% | 4.9% | −29.2% |
+| 5+ | 26 | 15.8% | 6.9% | 4.8% | −31.0% |
+| all | 498 | 14.9% | 6.6% | 5.1% | −22.5% |
+
+The plain zstd-19 baseline here is 14.9%, lower than the 21.7% on the 16-file
+sample, so compare ratios within the same data set.
+
 ## Future work, by expected value
 
 1. **A reference header per game version.** Compressing one game's inflated

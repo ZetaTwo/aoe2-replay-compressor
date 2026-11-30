@@ -274,3 +274,130 @@ fn short_name(name: &str, width: usize) -> &str {
         .nth(skip)
         .map_or(name, |(i, _)| &name[i..])
 }
+
+/// Sizes for one series, encoded one by one and together.
+#[derive(Debug, Default, Clone, Copy)]
+struct SeriesResult {
+    games: usize,
+    original: u64,
+    plain_zstd19: u64,
+    single: u64,
+    together: u64,
+}
+
+impl std::ops::AddAssign for SeriesResult {
+    fn add_assign(&mut self, o: Self) {
+        self.games += o.games;
+        self.original += o.original;
+        self.plain_zstd19 += o.plain_zstd19;
+        self.single += o.single;
+        self.together += o.together;
+    }
+}
+
+fn bench_series(files: &[PathBuf]) -> Result<SeriesResult> {
+    let datas = files
+        .iter()
+        .map(|f| std::fs::read(f).with_context(|| format!("reading {}", f.display())))
+        .collect::<Result<Vec<_>>>()?;
+    let zstd19 = Compression::Zstd {
+        level: 19,
+        long_window: false,
+    };
+    let mut result = SeriesResult {
+        games: datas.len(),
+        ..Default::default()
+    };
+    for (file, data) in files.iter().zip(&datas) {
+        let encoded = encode(data, Options::default())?;
+        if decode(&encoded)? != *data {
+            bail!("round trip mismatch for {}", file.display());
+        }
+        result.original += data.len() as u64;
+        result.plain_zstd19 += codec::compress(Vec::new(), data, zstd19)?.len() as u64;
+        result.single += encoded.len() as u64;
+    }
+    let names: Vec<String> = (0..files.len()).map(|i| i.to_string()).collect();
+    let replays: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(&datas)
+        .map(|(n, d)| (n.as_str(), d.as_slice()))
+        .collect();
+    let encoded = encode_collection(&replays, Options::default())?;
+    if decode_collection(&encoded)?
+        .iter()
+        .map(|e| &e.data)
+        .ne(datas.iter())
+    {
+        bail!("collection round trip mismatch for {}", files[0].display());
+    }
+    result.together = encoded.len() as u64;
+    info!(series = %files[0].parent().unwrap_or(Path::new("")).display(), games = result.games, "benchmarked");
+    Ok(result)
+}
+
+/// Benchmarks each subdirectory of `roots` as a series and prints totals
+/// grouped by the number of games per series.
+pub fn run_series(roots: &[PathBuf]) -> Result<()> {
+    let mut series = Vec::new();
+    for root in roots {
+        for entry in
+            std::fs::read_dir(root).with_context(|| format!("listing {}", root.display()))?
+        {
+            let dir = entry?.path();
+            if dir.is_dir() {
+                let files = collect_files(std::slice::from_ref(&dir))?;
+                if !files.is_empty() {
+                    series.push(files);
+                }
+            }
+        }
+    }
+    if series.is_empty() {
+        bail!("no series found");
+    }
+    let results = series
+        .par_iter()
+        .map(|files| bench_series(files))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut by_games: std::collections::BTreeMap<usize, (usize, SeriesResult)> = Default::default();
+    let mut total = SeriesResult::default();
+    for r in &results {
+        let bucket = by_games.entry(r.games.min(5)).or_default();
+        bucket.0 += 1;
+        bucket.1 += *r;
+        total += *r;
+    }
+    println!(
+        "{:<9} {:>7} {:>7} {:>14} {:>16} {:>16} {:>16} {:>7}",
+        "games", "series", "replays", "original", "plain zstd-19", "one by one", "together", "gain"
+    );
+    let row = |label: String, n: usize, r: &SeriesResult| {
+        println!(
+            "{:<9} {:>7} {:>7} {:>14} {:>9} {:>5.1}% {:>9} {:>5.1}% {:>9} {:>5.1}% {:>6.1}%",
+            label,
+            n,
+            r.games,
+            r.original,
+            r.plain_zstd19,
+            pct(r.plain_zstd19, r.original),
+            r.single,
+            pct(r.single, r.original),
+            r.together,
+            pct(r.together, r.original),
+            100.0 - pct(r.together, r.single),
+        );
+    };
+    for (games, (n, r)) in &by_games {
+        let label = if *games == 5 {
+            "5+".to_owned()
+        } else {
+            games.to_string()
+        };
+        row(label, *n, r);
+    }
+    row("all".to_owned(), results.len(), &total);
+    println!("all round trips verified; gain = together vs one by one");
+    Ok(())
+}
