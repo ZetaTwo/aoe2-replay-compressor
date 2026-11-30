@@ -1,69 +1,41 @@
 //! Compression benchmark: plain replay vs. transposed replay under several compressors.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::END_MARKER;
-use aoe2_replay_compressor::{Options, decode, encode, transpose_bytes, zstd_compress};
+use aoe2_replay_compressor::{Compression, Options, codec, decode, encode, transpose_bytes};
 use rayon::prelude::*;
 use tracing::{info, warn};
 
-/// A compressor configuration to measure.
-#[derive(Debug, Clone, Copy)]
-enum Method {
-    Zstd { level: i32, long_window: bool },
-    Xz { preset: u32 },
-}
-
-const METHODS: [(&str, Method); 4] = [
+const METHODS: [(&str, Compression); 4] = [
     (
         "zstd-3",
-        Method::Zstd {
+        Compression::Zstd {
             level: 3,
             long_window: false,
         },
     ),
     (
         "zstd-19",
-        Method::Zstd {
+        Compression::Zstd {
             level: 19,
             long_window: false,
         },
     ),
     (
         "zstd-22-long",
-        Method::Zstd {
+        Compression::Zstd {
             level: 22,
             long_window: true,
         },
     ),
-    (
-        "xz-9e",
-        Method::Xz {
-            preset: 9 | liblzma::stream::PRESET_EXTREME,
-        },
-    ),
+    ("xz-9e", Compression::Xz { level: 9 }),
 ];
 
 /// What is fed to the compressors.
 const VARIANTS: [&str; 4] = ["plain", "transposed", "+preflate", "+delta"];
-
-impl Method {
-    fn compress(self, data: &[u8]) -> Result<usize> {
-        Ok(match self {
-            Self::Zstd { level, long_window } => {
-                zstd_compress(Vec::new(), data, level, long_window)?.len()
-            }
-            Self::Xz { preset } => {
-                let mut encoder = liblzma::write::XzEncoder::new(Vec::new(), preset);
-                encoder.write_all(data)?;
-                encoder.finish()?.len()
-            }
-        })
-    }
-}
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Sample {
@@ -91,9 +63,9 @@ struct FileResult {
     grid: Grid,
 }
 
-fn measure(method: Method, data: &[u8]) -> Result<Sample> {
+fn measure(method: Compression, data: &[u8]) -> Result<Sample> {
     let start = Instant::now();
-    let bytes = method.compress(data)? as u64;
+    let bytes = codec::compress(Vec::new(), data, method)?.len() as u64;
     Ok(Sample {
         bytes,
         time: start.elapsed(),

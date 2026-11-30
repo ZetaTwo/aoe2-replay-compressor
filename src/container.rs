@@ -17,6 +17,8 @@ pub struct FileHeader {
     pub version: u8,
     /// Feature flags; must be 0 in this version.
     pub flags: u8,
+    /// Body compressor: 0 = zstd, 1 = xz.
+    pub compression: u8,
     /// SHA-256 of the original replay.
     pub sha256: [u8; 32],
     /// Length of the original replay in bytes.
@@ -25,7 +27,7 @@ pub struct FileHeader {
 
 impl FileHeader {
     /// Encoded size of the header in bytes.
-    pub const SIZE: usize = 4 + 1 + 1 + 32 + 8;
+    pub const SIZE: usize = 4 + 1 + 1 + 1 + 32 + 8;
 }
 
 /// The transposed replay.

@@ -144,8 +144,10 @@ mod tests {
     use crate::replay::{self, tests::*};
 
     const RAW: Options = Options {
-        level: 3,
-        long_window: false,
+        compression: crate::Compression::Zstd {
+            level: 3,
+            long_window: false,
+        },
         inflate_headers: false,
         delta_streams: false,
     };

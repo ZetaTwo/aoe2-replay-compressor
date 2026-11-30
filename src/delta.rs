@@ -13,7 +13,7 @@ use crate::replay::CommandKind;
 pub enum Transform {
     /// Payloads concatenated as-is.
     Raw = 0,
-    /// Fixed-size records as u32 columns in byte planes, see [`ColumnSpec`].
+    /// Fixed-size records as u32 columns in byte planes.
     Columns = 1,
     /// Action bodies followed by a delta-encoded `world_time` column.
     ActionTime = 2,

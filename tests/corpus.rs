@@ -5,7 +5,7 @@ use std::path::Path;
 use aoe2_replay_compressor::container::StoredHeader;
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::transpose::transpose;
-use aoe2_replay_compressor::{Options, decode, encode};
+use aoe2_replay_compressor::{Compression, Options, decode, encode};
 
 #[test]
 fn corpus_round_trips_losslessly() {
@@ -75,8 +75,10 @@ fn corpus_round_trips_losslessly() {
         );
 
         let options = Options {
-            level: 3,
-            long_window: false,
+            compression: Compression::Zstd {
+                level: 3,
+                long_window: false,
+            },
             ..Options::default()
         };
         let encoded = encode(&data, options).unwrap();

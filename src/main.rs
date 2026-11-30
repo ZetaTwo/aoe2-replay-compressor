@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use aoe2_replay_compressor::replay::{self, CommandKind};
-use aoe2_replay_compressor::{Options, decode, encode, hex, read_header};
+use aoe2_replay_compressor::{Compression, Options, decode, encode, hex, read_header};
 use clap::{Parser, Subcommand};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -23,6 +23,14 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Compressor {
+    /// zstd: fast to decode.
+    Zstd,
+    /// xz with the extreme preset: smaller, slower.
+    Xz,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Re-encode and compress a replay.
@@ -32,10 +40,12 @@ enum Command {
         /// Output file [default: <input>.a2rc].
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// zstd compression level (1-22).
-        #[arg(short, long, default_value_t = Options::default().level,
-              value_parser = clap::value_parser!(i32).range(1..=22))]
-        level: i32,
+        /// Body compressor.
+        #[arg(short, long, value_enum, default_value_t = Compressor::Zstd)]
+        compressor: Compressor,
+        /// Compression level [default: 19 for zstd (1-22), 9 for xz (0-9)].
+        #[arg(short, long)]
+        level: Option<u32>,
         /// Disable zstd long-distance matching.
         #[arg(long)]
         no_long: bool,
@@ -80,6 +90,7 @@ fn main() -> Result<()> {
         Command::Encode {
             input,
             output,
+            compressor,
             level,
             no_long,
             no_inflate,
@@ -88,9 +99,27 @@ fn main() -> Result<()> {
         } => {
             let output = output.unwrap_or_else(|| append_extension(&input, "a2rc"));
             let data = read(&input)?;
+            let compression = match compressor {
+                Compressor::Zstd => {
+                    let level = level.unwrap_or(19);
+                    if !(1..=22).contains(&level) {
+                        bail!("zstd level must be 1-22");
+                    }
+                    Compression::Zstd {
+                        level: i32::try_from(level)?,
+                        long_window: !no_long,
+                    }
+                }
+                Compressor::Xz => {
+                    let level = level.unwrap_or(9);
+                    if level > 9 {
+                        bail!("xz level must be 0-9");
+                    }
+                    Compression::Xz { level }
+                }
+            };
             let options = Options {
-                level,
-                long_window: !no_long,
+                compression,
                 inflate_headers: !no_inflate,
                 delta_streams: !no_delta,
             };
@@ -165,6 +194,12 @@ fn inspect(data: &[u8]) -> Result<()> {
         println!("re-encoded replay");
         println!("  format version: {}", header.version);
         println!("  flags:          {:#04x}", header.flags);
+        let codec = match header.compression {
+            0 => "zstd",
+            1 => "xz",
+            _ => "unknown",
+        };
+        println!("  compression:    {codec}");
         println!("  original size:  {}", header.original_len);
         println!("  original sha256 {}", hex(&header.sha256));
         println!("  encoded size:   {}", data.len());
