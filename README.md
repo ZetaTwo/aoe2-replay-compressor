@@ -207,4 +207,8 @@ replay found in `testdata/`.
   column-wise encoding.
 - **Parsing action bodies** per action type.
 
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
+
 [preflate-rs]: https://crates.io/crates/preflate-rs
