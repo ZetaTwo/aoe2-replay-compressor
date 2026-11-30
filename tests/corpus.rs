@@ -80,13 +80,10 @@ fn corpus_round_trips_losslessly() {
             path.display()
         );
 
-        let options = Options {
-            compression: Compression::Zstd {
-                level: 3,
-                long_window: false,
-            },
-            ..Options::default()
-        };
+        let options = Options::new(Compression::Zstd {
+            level: 3,
+            long_window: false,
+        });
         let encoded = encode(&data, options).unwrap();
         assert_eq!(decode(&encoded).unwrap(), data, "{}", path.display());
         checked += 1;
@@ -98,13 +95,10 @@ fn corpus_round_trips_losslessly() {
         .iter()
         .map(|e| (e.name.as_str(), e.data.as_slice()))
         .collect();
-    let options = Options {
-        compression: Compression::Zstd {
-            level: 3,
-            long_window: true,
-        },
-        ..Options::default()
-    };
+    let options = Options::new(Compression::Zstd {
+        level: 3,
+        long_window: true,
+    });
     let encoded = encode_collection(&refs, options).unwrap();
     assert_eq!(decode_collection(&encoded).unwrap(), all);
     eprintln!("round-tripped {checked} replays, one by one and as one collection");

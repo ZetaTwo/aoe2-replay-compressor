@@ -62,19 +62,40 @@ pub enum Error {
         /// Hash of the decoded output, in hex.
         actual: String,
     },
-    /// Binary (de)serialization failed.
+    /// Binary (de)serialization failed; the source has the details.
     #[error("binary format error")]
-    Binary(#[from] binrw::Error),
-    /// A chapter header could not be inflated or recreated.
+    Binary(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A chapter header could not be inflated or recreated; the source has
+    /// the details.
     #[error("deflate reconstruction failed")]
-    Preflate(#[from] preflate_rs::PreflateError),
+    Preflate(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Compression or decompression failed.
     #[error("compression error")]
     Io(#[from] std::io::Error),
 }
 
+impl Error {
+    /// Converts a binrw error, reporting running out of data as [`Error::Truncated`].
+    pub(crate) fn from_binrw(e: binrw::Error) -> Self {
+        if e.is_eof() {
+            Self::Truncated
+        } else {
+            Self::Binary(Box::new(e))
+        }
+    }
+
+    /// Converts a preflate error.
+    pub(crate) fn from_preflate(e: preflate_rs::PreflateError) -> Self {
+        Self::Preflate(Box::new(e))
+    }
+}
+
 /// Settings for [`encode`].
+///
+/// Start from [`Options::default`] or [`Options::new`] and adjust with the
+/// `with_*` methods; fields may be added in future versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Options {
     /// How the container body is compressed.
     pub compression: Compression,
@@ -82,12 +103,33 @@ pub struct Options {
     pub inflate_headers: bool,
 }
 
-impl Default for Options {
-    fn default() -> Self {
+impl Options {
+    /// Options with the given compressor and all re-encoding steps enabled.
+    pub fn new(compression: Compression) -> Self {
         Self {
-            compression: Compression::default(),
+            compression,
             inflate_headers: true,
         }
+    }
+
+    /// Sets how the container body is compressed.
+    #[must_use]
+    pub fn with_compression(mut self, compression: Compression) -> Self {
+        self.compression = compression;
+        self
+    }
+
+    /// Sets whether chapter headers are stored inflated.
+    #[must_use]
+    pub fn with_inflate_headers(mut self, inflate_headers: bool) -> Self {
+        self.inflate_headers = inflate_headers;
+        self
+    }
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::new(Compression::default())
     }
 }
 
@@ -102,7 +144,7 @@ impl Default for Options {
 pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
     let body = transpose::transpose(&replay::parse(original), options);
     let mut out = Cursor::new(Vec::with_capacity(original.len()));
-    body.write(&mut out)?;
+    body.write(&mut out).map_err(Error::from_binrw)?;
     Ok(out.into_inner())
 }
 
@@ -158,7 +200,7 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
         entries,
     };
     let mut out = Cursor::new(Vec::new());
-    header.write(&mut out)?;
+    header.write(&mut out).map_err(Error::from_binrw)?;
     let stream = bodies.concat();
     let encoded = codec::compress(out.into_inner(), &stream, options.compression)?;
     debug!(
@@ -189,8 +231,7 @@ fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
         }
         match e {
             binrw::Error::BadMagic { .. } => Error::BadMagic,
-            e if e.is_eof() => Error::Truncated,
-            e => e.into(),
+            e => Error::from_binrw(e),
         }
     })?;
     if header.version != FORMAT_VERSION {
@@ -250,13 +291,7 @@ pub fn decode_collection(encoded: &[u8]) -> Result<Vec<Entry>, Error> {
 fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
     let name = String::from_utf8(entry.name.clone())
         .map_err(|_| Error::Malformed("replay name is not UTF-8"))?;
-    let body = Body::read(&mut Cursor::new(body)).map_err(|e| {
-        if e.is_eof() {
-            Error::Truncated
-        } else {
-            e.into()
-        }
-    })?;
+    let body = Body::read(&mut Cursor::new(body)).map_err(Error::from_binrw)?;
     let data = transpose::untranspose(&body)?;
 
     if data.len() as u64 != entry.original_len {
@@ -398,6 +433,27 @@ mod tests {
             decode(&encoded),
             Err(Error::UnsupportedCompression(7))
         ));
+    }
+
+    #[test]
+    fn options_builder_sets_fields() {
+        let options = Options::new(Compression::Xz { level: 6 }).with_inflate_headers(false);
+        assert_eq!(options.compression, Compression::Xz { level: 6 });
+        assert!(!options.inflate_headers);
+        let options = options.with_compression(Compression::default());
+        assert_eq!(options, Options::default().with_inflate_headers(false));
+    }
+
+    #[test]
+    fn third_party_errors_are_kept_as_source() {
+        let binrw = binrw::Error::AssertFail {
+            pos: 0,
+            message: "test".into(),
+        };
+        let error = Error::from_binrw(binrw);
+        assert!(matches!(error, Error::Binary(_)));
+        let source = std::error::Error::source(&error).expect("source is kept");
+        assert!(source.to_string().contains("test"));
     }
 
     #[test]

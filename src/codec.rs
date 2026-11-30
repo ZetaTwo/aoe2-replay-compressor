@@ -11,7 +11,10 @@ const MAX_BODY_LEN: u64 = 4 << 30;
 const LONG_WINDOW_LOG: u32 = 27;
 
 /// A compressor and its settings.
+///
+/// More compressors may be added in future versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Compression {
     /// zstd; fast to decode.
     Zstd {

@@ -175,13 +175,7 @@ where
     T: for<'a> BinRead<Args<'a> = ()>,
 {
     let mut cursor = Cursor::new(data);
-    T::read_le(&mut cursor).map_err(|e| {
-        if e.is_eof() {
-            Error::Truncated
-        } else {
-            e.into()
-        }
-    })?;
+    T::read_le(&mut cursor).map_err(Error::from_binrw)?;
     // Padding seeks without reading, so the cursor may have moved past the end.
     match usize::try_from(cursor.position()) {
         Ok(n) if n <= data.len() => Ok(n),

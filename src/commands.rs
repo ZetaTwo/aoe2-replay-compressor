@@ -194,15 +194,16 @@ impl ParsedCommand {
     pub fn to_payload(&self) -> Result<Vec<u8>, Error> {
         let mut out = Cursor::new(Vec::new());
         match self {
-            Self::Checksum(c) => c.write(&mut out)?,
-            Self::Action(c) => c.write(&mut out)?,
-            Self::Sync(c) => c.write(&mut out)?,
-            Self::Viewlock(c) => c.write(&mut out)?,
-            Self::Chat(c) => c.write(&mut out)?,
-            Self::PreGame(c) => c.write(&mut out)?,
-            Self::PostGame(c) => c.write(&mut out)?,
-            Self::End => {}
+            Self::Checksum(c) => c.write(&mut out),
+            Self::Action(c) => c.write(&mut out),
+            Self::Sync(c) => c.write(&mut out),
+            Self::Viewlock(c) => c.write(&mut out),
+            Self::Chat(c) => c.write(&mut out),
+            Self::PreGame(c) => c.write(&mut out),
+            Self::PostGame(c) => c.write(&mut out),
+            Self::End => Ok(()),
         }
+        .map_err(Error::from_binrw)?;
         Ok(out.into_inner())
     }
 }
@@ -235,13 +236,7 @@ where
     T: for<'a> BinRead<Args<'a> = ()>,
 {
     let mut cursor = Cursor::new(data);
-    let value = T::read_le(&mut cursor).map_err(|e| {
-        if e.is_eof() {
-            Error::Truncated
-        } else {
-            e.into()
-        }
-    })?;
+    let value = T::read_le(&mut cursor).map_err(Error::from_binrw)?;
     if cursor.position() != data.len() as u64 {
         return Err(Error::Malformed("payload has trailing bytes"));
     }

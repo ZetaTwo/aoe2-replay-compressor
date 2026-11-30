@@ -34,7 +34,8 @@ pub fn restore(header: &StoredHeader) -> Result<Cow<'_, [u8]>, Error> {
     match header {
         StoredHeader::Raw(Blob { bytes }) => Ok(Cow::Borrowed(bytes)),
         StoredHeader::Inflated { plain, corrections } => Ok(Cow::Owned(
-            recreate_whole_deflate_stream(&plain.bytes, &corrections.bytes)?,
+            recreate_whole_deflate_stream(&plain.bytes, &corrections.bytes)
+                .map_err(Error::from_preflate)?,
         )),
     }
 }
@@ -47,7 +48,8 @@ fn inflate(zheader: &[u8]) -> Result<Option<StoredHeader>, Error> {
         verify_compression: false,
         ..PreflateConfig::default()
     };
-    let (result, plain) = preflate_whole_deflate_stream(zheader, &config)?;
+    let (result, plain) =
+        preflate_whole_deflate_stream(zheader, &config).map_err(Error::from_preflate)?;
     if result.compressed_size != zheader.len() {
         debug!(
             consumed = result.compressed_size,
@@ -57,7 +59,9 @@ fn inflate(zheader: &[u8]) -> Result<Option<StoredHeader>, Error> {
         return Ok(None);
     }
     let plain = plain.text().to_vec();
-    if recreate_whole_deflate_stream(&plain, &result.corrections)? != zheader {
+    if recreate_whole_deflate_stream(&plain, &result.corrections).map_err(Error::from_preflate)?
+        != zheader
+    {
         warn!("preflate did not recreate the header exactly; storing it raw");
         return Ok(None);
     }

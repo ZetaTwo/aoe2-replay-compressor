@@ -128,10 +128,7 @@ fn main() -> Result<()> {
                     Compression::Xz { level }
                 }
             };
-            let options = Options {
-                compression,
-                inflate_headers: !no_inflate,
-            };
+            let options = Options::new(compression).with_inflate_headers(!no_inflate);
             let replays = read_replays(&inputs)?;
             let refs: Vec<(&str, &[u8])> = replays
                 .iter()

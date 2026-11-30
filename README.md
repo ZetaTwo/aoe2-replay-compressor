@@ -50,10 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let original = std::fs::read("game.aoe2record")?;
 
     let packed = encode(&original, Options::default())?;
-    let packed_xz = encode(
-        &original,
-        Options { compression: Compression::Xz { level: 9 }, ..Options::default() },
-    )?;
+    let packed_xz = encode(&original, Options::new(Compression::Xz { level: 9 }))?;
     assert_eq!(decode(&packed)?, original);
     assert_eq!(decode(&packed_xz)?, original);
 
