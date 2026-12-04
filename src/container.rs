@@ -3,7 +3,8 @@
 //! A file is an uncompressed [`FileHeader`] indexing one or more replays,
 //! followed by one compressed stream holding their [`Body`]s back to back.
 //! Compressing a collection as one stream lets similar games share data.
-//! All integers are little-endian.
+//! All integers are little-endian. Reading never seeks back: enums with data
+//! take their tag from the parent, so a non-matching variant reads nothing.
 
 use binrw::binrw;
 
@@ -91,7 +92,11 @@ pub struct ChapterMeta {
     pub header_end: u32,
     /// Original absolute next-chapter offset.
     pub next_chapter: u32,
+    #[br(temp)]
+    #[bw(ignore)]
+    header_tag: u8,
     /// The chapter header.
+    #[br(args(header_tag))]
     pub header: StoredHeader,
     /// Number of entries this chapter takes from the type stream.
     pub n_commands: u32,
@@ -99,16 +104,20 @@ pub struct ChapterMeta {
     pub tail: Blob,
 }
 
-/// A chapter header, either as stored by the game or inflated.
+/// A chapter header, either as stored by the game or inflated. Written with
+/// a one-byte tag, which `ChapterMeta` reads and passes in.
 #[binrw]
 #[brw(little)]
+#[br(import(tag: u8))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredHeader {
     /// The original raw-deflate bytes.
-    #[brw(magic = 0u8)]
+    #[br(pre_assert(tag == 0))]
+    #[bw(magic = 0u8)]
     Raw(Blob),
     /// Inflated plain text plus preflate corrections to recreate the deflate bytes.
-    #[brw(magic = 1u8)]
+    #[br(pre_assert(tag == 1))]
+    #[bw(magic = 1u8)]
     Inflated {
         /// The inflated header.
         plain: Blob,
@@ -117,7 +126,8 @@ pub enum StoredHeader {
     },
     /// Inflated plain text only; decoding deflates it again, which gives
     /// different bytes with the same content.
-    #[brw(magic = 2u8)]
+    #[br(pre_assert(tag == 2))]
+    #[bw(magic = 2u8)]
     Plain(Blob),
 }
 

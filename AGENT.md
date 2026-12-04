@@ -57,23 +57,31 @@ User-facing documentation lives in README.md.
 
 ## Replay format
 
-- The authoritative source for command layouts is aoe2rec PR #23
-  (https://github.com/aoe2ct/aoe2rec/pull/23), specifically `patterns/aoe2record.bt`
-  on its branch. aoe2rec `main` is outdated: its PostGame is parsed backwards from
-  the end, and it folds the checksum into Sync. The PR's Rust `PostGame` reads
-  `num_leaderboards` twice, which is a bug; the `.bt` file is correct.
+- The authoritative source is the user's aoe2rec fork in `../aoe2rec`: its
+  AGENT.md ("Format") and `crates/aoe2rec/src/lib.rs` (`Operation`), verified on
+  14k corpus replays. Upstream aoe2rec `main` is outdated. (Earlier, aoe2rec
+  PR #23's `patterns/aoe2record.bt` was the source; three layouts below were
+  corrected from the fork on 2026-12-03.)
 - The command type is a **u32**, not a u8. Types are 0–6. The end marker
   `CE A4 59 B1 05 DB 7B 43` is a separate 8-byte pseudo-command (type byte `0xFF`
   in our type stream).
 - Payloads after the type word:
-  - 0 Checksum: 356 bytes. A u32 (always 0), then 8 player slots of 11 u32 each;
-    index 7 of a slot looks like the player number.
+  - 0 Checksum (aoe2rec: Checkpoint): 356 bytes, 8 lanes (one per lobby slot) of
+    11 u32, then `u32 world_time` (absolute). It follows every
+    `checksum_interval`-th sync. It used to be read one word off (a leading
+    zero u32, then the lanes).
   - 1 Action: `u32 len`, the body (`len` bytes), `u32 world_time`. The body starts
     with the action type byte and the player id.
   - 2 Sync: one u32, `time_increment`.
   - 3 Viewlock: `f32 x`, `f32 y`, `u32 player_id`.
-  - 4 Chat: `u32` padding (`0xFFFFFFFF`), `u32 len`, JSON text.
-  - 5 PreGame: seven u32.
+  - 4 Chat: `i32 channel` (-1 in every replay; not the JSON's `channel`),
+    `u32 len`, JSON text.
+  - 5 is PreGame (seven u32) **only as the replay's first command** (once per
+    file, not per chapter). Any later type 5 is `TriggerSync`, 8 bytes
+    (`i32 condition`, `i32 trigger`): seen only in single-player campaign
+    replays with triggers. Reading every type 5 as 28 bytes misframed those
+    replays and stored the rest of the chapter raw. In our type stream,
+    TriggerSync is byte 7, so byte 5 keeps meaning PreGame in old files.
   - 6 PostGame: `u32 game_length`, `unknown1`, `unknown2`, `count`; then `count`
     leaderboards of {`u32 id`, `[u8; 2]`, `u32 n`, `n` × (i32, i32, i32)}; then
     `[u32; 4]`.
@@ -91,8 +99,22 @@ User-facing documentation lives in README.md.
 
 - **Framing never allocates from untrusted lengths.** binrw's `Vec<u8>` with
   `count` calls `reserve_exact(len)` up front, so a garbage length could request
-  4 GB. Framing in `replay.rs` uses skip-only `*Frame` structs. The typed structs
-  in `commands.rs` are only applied to payload slices that are already bounded.
+  4 GB. Framing in `replay.rs` is a small forward-only slice reader (`Forward`),
+  not binrw. The typed structs in `commands.rs` are only applied to payload
+  slices that are already bounded.
+- **No seeking** (adopted from aoe2rec). Parsing only reads forward: no
+  `pad_*`, `seek_before`, `restore_position` or peeking. If a parser needs to
+  seek, the model of the format is wrong. Enforced: every binrw read and
+  write (container, typed commands) goes through `binrw::io::NoSeek`, which
+  refuses any seek except to the current position.
+  - binrw rewinds after a failed read; `NoSeek` refuses, and binrw then wraps
+    the real error. `without_rewinds` (`lib.rs`, ported from aoe2rec) peels
+    those layers off in `Error::from_binrw`, so `Truncated`, `BadMagic` and
+    unknown-codec errors still come through.
+  - binrw also rewinds after each failed variant of an enum with data, so
+    such enums (`StoredHeader`) take their tag from the parent
+    (`#[br(temp)] header_tag`, `#[br(import(tag))]`, `pre_assert(tag == N)`,
+    `#[bw(magic = N)]`). The bytes are the same as before.
 - **Never fail on input.** Unknown types, unframeable commands or non-replay files
   become a chapter `tail` or the body's `trailing` bytes, and are stored verbatim.
 - **Headers:** `HeaderMode` is `Raw`, `Preflate` (default) or `Redeflate`.
@@ -165,6 +187,10 @@ All integers are little-endian. A blob is a `u32` length followed by the bytes.
   - The type-stream blob.
   - `u8` stream count. Each stream has a `u8` kind, a `u8` transform (0 raw,
     1 columns, 2 action time column) and a data blob.
+- **Kind bytes** (type stream and stream kinds): the type word for 0–6, 7 for
+  TriggerSync (written back as type 5), `0xFF` for the end marker. Byte 7 is new
+  in 0.3; older decoders reject files that contain it ("unknown command
+  kind").
 
 ## Research results
 
@@ -298,10 +324,6 @@ Against exact mode: −12% one by one (428 → 377 MB), −15% as series
 the tournament numbers when quoting the gain.
 
 ## Future work, by expected value
-
-Headers are about 85–90% of the output even in redeflate mode, so ideas that
-leave them alone can gain only a few percent. Suggested order: the quick
-measurements in 2 and 4 first, then the real effort on 1.
 
 1. **Parsing the header** (map tiles, player and object data) for column-wise
    encoding, e.g. terrain and elevation as planes. The user's preferred

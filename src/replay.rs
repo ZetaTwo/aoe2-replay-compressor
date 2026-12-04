@@ -1,12 +1,11 @@
 //! Parsing of the original `.aoe2record` layout into chapters and framed commands.
 //!
 //! Each command is split into its type and its raw payload bytes; typed
-//! payloads are in [`crate::commands`]. Framing only skips
-//! over bytes, so untrusted length fields never cause allocations. Anything
-//! that cannot be framed is kept verbatim as a tail.
+//! payloads are in [`crate::commands`]. Framing reads forward through the
+//! bytes and only skips over them: it never seeks back, and untrusted length
+//! fields never cause allocations. Anything that cannot be framed is kept
+//! verbatim as a tail.
 
-use binrw::io::Cursor;
-use binrw::{BinRead, binread};
 use tracing::warn;
 
 use crate::Error;
@@ -18,7 +17,7 @@ pub const END_MARKER: [u8; 8] = [0xCE, 0xA4, 0x59, 0xB1, 0x05, 0xDB, 0x7B, 0x43]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum CommandKind {
-    /// Type 0: sync checksum block.
+    /// Type 0: per-player checkpoint, after every `checksum_interval`-th sync.
     Checksum,
     /// Type 1: player action.
     Action,
@@ -28,17 +27,20 @@ pub enum CommandKind {
     Viewlock,
     /// Type 4: chat message.
     Chat,
-    /// Type 5: pre-game settings.
+    /// Type 5 as the replay's first command: pre-game settings.
     PreGame,
     /// Type 6: post-game summary.
     PostGame,
+    /// Type 5 after the replay's first command: a recorded trigger condition
+    /// outcome. Seen in single-player campaign replays.
+    TriggerSync,
     /// The end-of-replay marker; has no type word and no payload.
     End,
 }
 
 impl CommandKind {
     /// All kinds, in stream order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Checksum,
         Self::Action,
         Self::Sync,
@@ -46,26 +48,43 @@ impl CommandKind {
         Self::Chat,
         Self::PreGame,
         Self::PostGame,
+        Self::TriggerSync,
         Self::End,
     ];
 
-    /// Maps the u32 type word of a regular command to its kind.
-    pub fn from_type(ty: u32) -> Option<Self> {
-        Self::ALL
-            .get(usize::try_from(ty).ok()?)
-            .copied()
-            .filter(|k| *k != Self::End)
+    /// Maps the u32 type word of a regular command to its kind. Type 5 is
+    /// [`CommandKind::PreGame`] only as the replay's `first` command.
+    pub fn from_type(ty: u32, first: bool) -> Option<Self> {
+        Some(match ty {
+            0 => Self::Checksum,
+            1 => Self::Action,
+            2 => Self::Sync,
+            3 => Self::Viewlock,
+            4 => Self::Chat,
+            5 if first => Self::PreGame,
+            5 => Self::TriggerSync,
+            6 => Self::PostGame,
+            _ => return None,
+        })
+    }
+
+    /// The u32 type word written before the payload, or `None` for
+    /// [`CommandKind::End`], which has none.
+    pub fn type_word(self) -> Option<u32> {
+        match self {
+            Self::TriggerSync => Some(5),
+            Self::End => None,
+            k => Some(u32::from(k.to_byte())),
+        }
     }
 
     /// Maps a byte from the re-encoded type stream to its kind.
     pub fn from_byte(b: u8) -> Option<Self> {
-        match b {
-            0xFF => Some(Self::End),
-            _ => Self::from_type(u32::from(b)),
-        }
+        Self::ALL.into_iter().find(|k| k.to_byte() == b)
     }
 
-    /// The byte stored in the re-encoded type stream.
+    /// The byte stored in the re-encoded type stream: the type word, except
+    /// 7 for [`CommandKind::TriggerSync`] and `0xFF` for [`CommandKind::End`].
     pub fn to_byte(self) -> u8 {
         match self {
             Self::End => 0xFF,
@@ -88,6 +107,7 @@ impl CommandKind {
             Self::Chat => "chat",
             Self::PreGame => "pregame",
             Self::PostGame => "postgame",
+            Self::TriggerSync => "triggersync",
             Self::End => "end",
         }
     }
@@ -96,100 +116,75 @@ impl CommandKind {
     ///
     /// # Errors
     ///
-    /// Returns an error if `data` is too short or the framing cannot be read.
+    /// Returns [`Error::Truncated`] if `data` ends before the payload does.
     pub fn payload_len(self, data: &[u8]) -> Result<usize, Error> {
-        let fixed = |n: usize| {
-            if data.len() >= n {
-                Ok(n)
-            } else {
-                Err(Error::Truncated)
-            }
-        };
+        let mut r = Forward::new(data);
         match self {
-            Self::Checksum => fixed(356),
-            Self::Action => framed_len::<ActionFrame>(data),
-            Self::Sync => fixed(4),
-            Self::Viewlock => fixed(12),
-            Self::Chat => framed_len::<ChatFrame>(data),
-            Self::PreGame => fixed(28),
-            Self::PostGame => framed_len::<PostGameFrame>(data),
-            Self::End => Ok(0),
+            Self::Checksum => r.skip(356)?,
+            Self::Action => {
+                // `u32 len`, the body, `u32 world_time`.
+                let len = r.len()?;
+                r.skip(len)?;
+                r.skip(4)?;
+            }
+            Self::Sync => r.skip(4)?,
+            Self::Viewlock => r.skip(12)?,
+            Self::Chat => {
+                // `i32 channel`, `u32 len`, the text.
+                r.skip(4)?;
+                let len = r.len()?;
+                r.skip(len)?;
+            }
+            Self::PreGame => r.skip(28)?,
+            Self::PostGame => {
+                // Game length, two unknowns, the leaderboards, four unknowns.
+                r.skip(12)?;
+                for _ in 0..r.u32()? {
+                    // `u32 id`, two flag bytes, `u32 players`, 12 bytes each.
+                    r.skip(6)?;
+                    let players = r.len()?;
+                    r.skip(players.checked_mul(12).ok_or(Error::Truncated)?)?;
+                }
+                r.skip(16)?;
+            }
+            Self::TriggerSync => r.skip(8)?,
+            Self::End => {}
         }
+        Ok(r.pos)
     }
 }
 
-/// `u32 len`, `len` bytes of action data, `u32 world_time`.
-#[binread]
-#[br(little)]
-struct ActionFrame {
-    #[br(temp)]
-    len: u32,
-    #[br(pad_before = len)]
-    _world_time: u32,
+/// A reader that only moves forward through a byte slice and never allocates.
+struct Forward<'a> {
+    data: &'a [u8],
+    pos: usize,
 }
 
-/// `u32 padding`, `u32 len`, `len` bytes of text.
-#[binread]
-#[br(little)]
-struct ChatFrame {
-    _padding: u32,
-    #[br(temp)]
-    len: u32,
-    #[br(pad_before = len)]
-    _text: (),
-}
-
-/// Game length and two unknowns, leaderboards, then four unknown u32s.
-#[binread]
-#[br(little)]
-struct PostGameFrame {
-    _header: [u32; 3],
-    #[br(temp)]
-    count: u32,
-    #[br(parse_with = skip_leaderboards, args(count))]
-    _leaderboards: (),
-    _trailer: [u32; 4],
-}
-
-/// `u32 id`, two flag bytes, `u32 players`, then 12 bytes per player.
-#[binread]
-#[br(little)]
-struct LeaderboardFrame {
-    _id: u32,
-    _flags: [u8; 2],
-    #[br(temp)]
-    players: u32,
-    #[br(pad_before = u64::from(players) * 12)]
-    _players: (),
-}
-
-#[binrw::parser(reader, endian)]
-fn skip_leaderboards(count: u32) -> binrw::BinResult<()> {
-    for _ in 0..count {
-        LeaderboardFrame::read_options(reader, endian, ())?;
+impl<'a> Forward<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
     }
-    Ok(())
-}
 
-fn framed_len<T>(data: &[u8]) -> Result<usize, Error>
-where
-    T: for<'a> BinRead<Args<'a> = ()>,
-{
-    let mut cursor = Cursor::new(data);
-    T::read_le(&mut cursor).map_err(Error::from_binrw)?;
-    // Padding seeks without reading, so the cursor may have moved past the end.
-    match usize::try_from(cursor.position()) {
-        Ok(n) if n <= data.len() => Ok(n),
-        _ => Err(Error::Truncated),
+    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let end = self.pos.checked_add(n).ok_or(Error::Truncated)?;
+        let bytes = self.data.get(self.pos..end).ok_or(Error::Truncated)?;
+        self.pos = end;
+        Ok(bytes)
     }
-}
 
-/// The two offsets at the start of every chapter.
-#[binread]
-#[br(little)]
-struct ChapterPrefix {
-    header_end: u32,
-    next_chapter: u32,
+    fn skip(&mut self, n: usize) -> Result<(), Error> {
+        self.take(n).map(drop)
+    }
+
+    fn u32(&mut self) -> Result<u32, Error> {
+        let bytes = self.take(4)?.try_into().expect("took 4 bytes");
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    /// A u32 length field.
+    fn len(&mut self) -> Result<usize, Error> {
+        usize::try_from(self.u32()?).map_err(|_| Error::Truncated)
+    }
 }
 
 /// A parsed replay. Concatenating its parts reproduces the original file.
@@ -243,7 +238,7 @@ pub fn parse(data: &[u8]) -> Replay<'_> {
     let mut chapters = Vec::new();
     let mut pos = 0;
     while pos < data.len() {
-        let Some((chapter, end)) = parse_chapter(data, pos) else {
+        let Some((chapter, end)) = parse_chapter(data, pos, chapters.is_empty()) else {
             warn!(
                 offset = pos,
                 "unparseable chapter; storing rest of file raw"
@@ -263,21 +258,23 @@ pub fn parse(data: &[u8]) -> Replay<'_> {
     }
 }
 
-fn parse_chapter(data: &[u8], start: usize) -> Option<(Chapter<'_>, usize)> {
-    let prefix = ChapterPrefix::read(&mut Cursor::new(data.get(start..)?)).ok()?;
+/// Parses the chapter at `start`; `first` if it is the replay's first.
+fn parse_chapter(data: &[u8], start: usize, first: bool) -> Option<(Chapter<'_>, usize)> {
+    let mut prefix = Forward::new(data.get(start..)?);
+    let (header_end_word, next_chapter) = (prefix.u32().ok()?, prefix.u32().ok()?);
     let header_start = start + 8;
-    let header_end = usize::try_from(prefix.header_end).ok()?;
-    let end = match prefix.next_chapter {
+    let header_end = usize::try_from(header_end_word).ok()?;
+    let end = match next_chapter {
         0 => data.len(),
         n => usize::try_from(n).ok()?,
     };
     if header_end < header_start || end < header_end || end > data.len() {
         return None;
     }
-    let (commands, tail) = parse_commands(&data[header_end..end], header_end);
+    let (commands, tail) = parse_commands(&data[header_end..end], header_end, first);
     let chapter = Chapter {
-        header_end: prefix.header_end,
-        next_chapter: prefix.next_chapter,
+        header_end: header_end_word,
+        next_chapter,
         zheader: &data[header_start..header_end],
         commands,
         tail,
@@ -285,7 +282,8 @@ fn parse_chapter(data: &[u8], start: usize) -> Option<(Chapter<'_>, usize)> {
     Some((chapter, end))
 }
 
-fn parse_commands(region: &[u8], base: usize) -> (Vec<Command<'_>>, &[u8]) {
+/// Frames the commands of a chapter; `first_chapter` if it is the replay's first.
+fn parse_commands(region: &[u8], base: usize, first_chapter: bool) -> (Vec<Command<'_>>, &[u8]) {
     let mut commands = Vec::new();
     let mut pos = 0;
     while pos < region.len() {
@@ -307,7 +305,8 @@ fn parse_commands(region: &[u8], base: usize) -> (Vec<Command<'_>>, &[u8]) {
             break;
         };
         let ty = u32::from_le_bytes(*type_word);
-        let Some(kind) = CommandKind::from_type(ty) else {
+        let first = first_chapter && commands.is_empty();
+        let Some(kind) = CommandKind::from_type(ty, first) else {
             warn!(
                 offset,
                 ty, "unknown command type; storing rest of chapter raw"
@@ -387,13 +386,24 @@ pub(crate) mod tests {
         op(6, &p)
     }
 
-    /// One command of every kind, in a plausible order.
+    pub(crate) fn trigger_sync(condition: i32, trigger: i32) -> Vec<u8> {
+        let mut p = condition.to_le_bytes().to_vec();
+        p.extend_from_slice(&trigger.to_le_bytes());
+        op(5, &p)
+    }
+
+    /// One command of every kind, in a plausible order, for a replay's first chapter.
     pub(crate) fn all_kinds() -> Vec<u8> {
+        [op(5, &[7; 28]), later_kinds()].concat()
+    }
+
+    /// Every kind except the pre-game, for later chapters.
+    pub(crate) fn later_kinds() -> Vec<u8> {
         [
-            op(5, &[7; 28]),
             op(2, &le(&[100])),
             op(3, &[1; 12]),
             action(&[3, 1, 0, 9, 9], 1234),
+            trigger_sync(-1, 2),
             op(0, &[5; 356]),
             chat(b"gg wp"),
             postgame(2),
@@ -417,25 +427,54 @@ pub(crate) mod tests {
         assert_eq!(
             kinds,
             [
-                PreGame, Sync, Viewlock, Action, Checksum, Chat, PostGame, End
+                PreGame,
+                Sync,
+                Viewlock,
+                Action,
+                TriggerSync,
+                Checksum,
+                Chat,
+                PostGame,
+                End
             ]
         );
         let lens: Vec<_> = chapter.commands.iter().map(|c| c.payload.len()).collect();
         // The post-game is 70 bytes in real replays, including its type word.
-        assert_eq!(lens, [28, 4, 12, 13, 356, 13, 66, 0]);
+        assert_eq!(lens, [28, 4, 12, 13, 8, 356, 13, 66, 0]);
     }
 
     #[test]
     fn splits_multiple_chapters() {
         let file = build_replay(&[
             (b"one", [op(2, &le(&[1])), op(3, &[0; 12])].concat()),
-            (b"two!", all_kinds()),
+            (b"two!", later_kinds()),
         ]);
         let replay = parse(&file);
         assert_eq!(replay.chapters.len(), 2);
         assert_eq!(replay.chapters[0].commands.len(), 2);
         assert_eq!(replay.chapters[1].zheader, b"two!");
+        assert!(replay.chapters[1].tail.is_empty());
         assert!(replay.trailing.is_empty());
+    }
+
+    #[test]
+    fn type_five_is_pregame_only_as_the_first_command() {
+        let file = build_replay(&[
+            (b"one", [op(5, &[7; 28]), trigger_sync(-1, 3)].concat()),
+            (b"two", [trigger_sync(0, 1), op(2, &le(&[1]))].concat()),
+        ]);
+        let replay = parse(&file);
+        let kinds: Vec<_> = replay
+            .chapters
+            .iter()
+            .flat_map(|c| c.commands.iter().map(|c| (c.kind, c.payload.len())))
+            .collect();
+        use CommandKind::*;
+        assert_eq!(
+            kinds,
+            [(PreGame, 28), (TriggerSync, 8), (TriggerSync, 8), (Sync, 4)]
+        );
+        assert!(replay.chapters.iter().all(|c| c.tail.is_empty()));
     }
 
     #[test]
@@ -479,7 +518,13 @@ pub(crate) mod tests {
         for kind in CommandKind::ALL {
             assert_eq!(CommandKind::from_byte(kind.to_byte()), Some(kind));
         }
-        assert_eq!(CommandKind::from_type(7), None);
-        assert_eq!(CommandKind::from_byte(7), None);
+        assert_eq!(CommandKind::from_type(7, false), None);
+        assert_eq!(CommandKind::from_byte(8), None);
+        for kind in CommandKind::ALL {
+            let first = kind == CommandKind::PreGame;
+            if let Some(word) = kind.type_word() {
+                assert_eq!(CommandKind::from_type(word, first), Some(kind));
+            }
+        }
     }
 }

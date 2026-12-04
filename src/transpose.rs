@@ -64,10 +64,10 @@ fn keep_commands(replay: &Replay<'_>, headers: Vec<StoredHeader>) -> Parts {
         .map(|(chapter, header)| {
             let mut raw = Vec::new();
             for command in &chapter.commands {
-                match command.kind {
-                    CommandKind::End => raw.extend_from_slice(&END_MARKER),
-                    kind => {
-                        raw.extend_from_slice(&u32::from(kind.to_byte()).to_le_bytes());
+                match command.kind.type_word() {
+                    None => raw.extend_from_slice(&END_MARKER),
+                    Some(word) => {
+                        raw.extend_from_slice(&word.to_le_bytes());
                         raw.extend_from_slice(command.payload);
                     }
                 }
@@ -166,14 +166,14 @@ pub fn untranspose(body: &Body) -> Result<Vec<u8>, Error> {
                 .ok_or(Error::Malformed("type stream too short"))?;
             let kind =
                 CommandKind::from_byte(*byte).ok_or(Error::Malformed("unknown command kind"))?;
-            if kind == CommandKind::End {
+            let Some(word) = kind.type_word() else {
                 out.extend_from_slice(&END_MARKER);
                 continue;
-            }
+            };
             let stream = &mut streams[kind.index()];
             let len = kind.payload_len(stream)?;
             let (payload, rest) = stream.split_at(len);
-            out.extend_from_slice(&u32::from(kind.to_byte()).to_le_bytes());
+            out.extend_from_slice(&word.to_le_bytes());
             out.extend_from_slice(payload);
             *stream = rest;
         }
@@ -230,7 +230,7 @@ mod tests {
     fn round_trips_all_kinds_over_chapters() {
         let file = build_replay(&[
             (b"first", [chat(b"hi"), action(&[1, 2], 9)].concat()),
-            (b"second", all_kinds()),
+            (b"second", later_kinds()),
         ]);
         let body = transpose(&replay::parse(&file), &RAW);
         assert_eq!(untranspose(&body).unwrap(), file);
@@ -238,14 +238,15 @@ mod tests {
 
     #[test]
     fn layout_follows_features() {
-        let file = build_replay(&[(b"h", all_kinds().repeat(3))]);
+        let commands = [all_kinds(), later_kinds(), later_kinds()].concat();
+        let file = build_replay(&[(b"h", commands.clone())]);
         let body = transpose(&replay::parse(&file), &RAW);
         if cfg!(feature = "transpose") {
-            assert_eq!(body.types.bytes.len(), 24);
+            assert_eq!(body.types.bytes.len(), 25);
             assert!(body.chapters[0].tail.bytes.is_empty());
         } else {
             assert!(body.types.bytes.is_empty() && body.streams.is_empty());
-            assert_eq!(body.chapters[0].tail.bytes.len(), all_kinds().len() * 3);
+            assert_eq!(body.chapters[0].tail.bytes.len(), commands.len());
         }
         let transformed = body
             .streams

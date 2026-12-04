@@ -8,7 +8,7 @@ mod header;
 pub mod replay;
 mod transpose;
 
-use binrw::io::Cursor;
+use binrw::io::{Cursor, NoSeek};
 use binrw::{BinRead, BinWrite};
 use sha2::{Digest, Sha256};
 use tracing::debug;
@@ -88,6 +88,7 @@ pub enum Error {
 impl Error {
     /// Converts a binrw error, reporting running out of data as [`Error::Truncated`].
     pub(crate) fn from_binrw(e: binrw::Error) -> Self {
+        let e = without_rewinds(e);
         if e.is_eof() {
             Self::Truncated
         } else {
@@ -117,6 +118,53 @@ pub enum HeaderMode {
     /// same content, and chapter offsets move to match. Decoding verifies
     /// [`content_sha256`] instead of the original hash.
     Redeflate,
+}
+
+/// Undoes binrw's failed rewinds, so a parse error is the error that happened.
+///
+/// After a failed read, binrw seeks back to where the struct started. Every
+/// reader here is a [`NoSeek`], which refuses that seek, so binrw reports the
+/// seek error and keeps the original error as the frame after a "rewinding
+/// after a failure" message. This peels off every such layer. A rewind only
+/// follows a failure, so dropping it hides nothing. Ported from aoe2rec.
+pub(crate) fn without_rewinds(error: binrw::Error) -> binrw::Error {
+    use binrw::error::BacktraceFrame;
+    let binrw::Error::Backtrace(mut bt) = error else {
+        return error;
+    };
+    loop {
+        if let [
+            BacktraceFrame::Message(reason),
+            BacktraceFrame::Custom(_),
+            ..,
+        ] = &bt.frames[..]
+            && reason == "rewinding after a failure"
+        {
+            let BacktraceFrame::Custom(previous) = bt.frames.remove(1) else {
+                unreachable!("matched above")
+            };
+            match previous.downcast::<binrw::Error>() {
+                Ok(previous) => {
+                    bt.frames.remove(0);
+                    bt.error = previous;
+                    continue;
+                }
+                Err(previous) => bt.frames.insert(1, BacktraceFrame::Custom(previous)),
+            }
+        }
+        return match *bt.error {
+            binrw::Error::Backtrace(mut inner) => {
+                inner.frames.append(&mut bt.frames);
+                bt = inner;
+                continue;
+            }
+            error if bt.frames.is_empty() => error,
+            error => {
+                bt.error = Box::new(error);
+                binrw::Error::Backtrace(bt)
+            }
+        };
+    }
 }
 
 /// Settings for [`encode`].
@@ -173,6 +221,7 @@ pub mod internals {
     pub use crate::delta::Transform;
     pub use crate::transpose::transpose;
     pub use crate::transpose_bytes;
+
 }
 
 /// Builds the uncompressed container body for a replay: the data [`encode`]
@@ -184,7 +233,7 @@ pub mod internals {
 #[doc(hidden)]
 pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
     let body = transpose::transpose(&replay::parse(original), options);
-    let mut out = Cursor::new(Vec::with_capacity(original.len()));
+    let mut out = NoSeek::new(Vec::with_capacity(original.len()));
     body.write(&mut out).map_err(Error::from_binrw)?;
     Ok(out.into_inner())
 }
@@ -242,7 +291,7 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
         compression: options.compression.codec(),
         entries,
     };
-    let mut out = Cursor::new(Vec::new());
+    let mut out = NoSeek::new(Vec::new());
     header.write(&mut out).map_err(Error::from_binrw)?;
     let stream = bodies.concat();
     let encoded = codec::compress(out.into_inner(), &stream, options.compression)?;
@@ -350,8 +399,9 @@ pub fn read_index(encoded: &[u8]) -> Result<Index, Error> {
 
 /// Returns the header and the offset of the compressed stream.
 fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
-    let mut cursor = Cursor::new(encoded);
-    let header = FileHeader::read(&mut cursor).map_err(|e| {
+    let mut reader = NoSeek::new(Cursor::new(encoded));
+    let header = FileHeader::read(&mut reader).map_err(|e| {
+        let e = without_rewinds(e);
         if let Some(codec::UnknownCodec(id)) = e.custom_err() {
             return Error::UnsupportedCompression(*id);
         }
@@ -366,7 +416,7 @@ fn parse_header(encoded: &[u8]) -> Result<(FileHeader, usize), Error> {
     if header.flags & !FLAG_CONTENT_HASH != 0 {
         return Err(Error::UnsupportedFlags(header.flags));
     }
-    let offset = usize::try_from(cursor.position()).map_err(|_| Error::Truncated)?;
+    let offset = usize::try_from(reader.into_inner().position()).map_err(|_| Error::Truncated)?;
     Ok((header, offset))
 }
 
@@ -421,7 +471,7 @@ pub fn decode_collection(encoded: &[u8]) -> Result<Vec<Entry>, Error> {
 fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
     let name = String::from_utf8(entry.name.clone())
         .map_err(|_| Error::Malformed("replay name is not UTF-8"))?;
-    let body = Body::read(&mut Cursor::new(body)).map_err(Error::from_binrw)?;
+    let body = Body::read(&mut NoSeek::new(Cursor::new(body))).map_err(Error::from_binrw)?;
     let data = transpose::untranspose(&body)?;
 
     if let Some(expected) = entry.content_sha256 {
@@ -467,10 +517,13 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replay::tests::{all_kinds, build_replay};
+    use crate::replay::tests::{all_kinds, build_replay, later_kinds};
 
     fn sample() -> Vec<u8> {
-        build_replay(&[(b"header", all_kinds().repeat(2)), (b"h2", all_kinds())])
+        build_replay(&[
+            (b"header", [all_kinds(), later_kinds()].concat()),
+            (b"h2", later_kinds()),
+        ])
     }
 
     #[test]
@@ -551,8 +604,8 @@ mod tests {
         let z2 = deflate(&b"second ".repeat(300), 9);
         let file = build_replay(&[
             (&z1, all_kinds()),
-            (b"not deflate", all_kinds()),
-            (&z2, all_kinds()),
+            (b"not deflate", later_kinds()),
+            (&z2, later_kinds()),
         ]);
         assert!(
             read_index(&encode(&file, Options::default()).unwrap())
@@ -594,7 +647,7 @@ mod tests {
         let plain = b"some header ".repeat(100);
         let a = build_replay(&[(&deflate(&plain, 1), all_kinds())]);
         let b = build_replay(&[(&deflate(&plain, 9), all_kinds())]);
-        let c = build_replay(&[(&deflate(&plain, 9), [all_kinds(), all_kinds()].concat())]);
+        let c = build_replay(&[(&deflate(&plain, 9), [all_kinds(), later_kinds()].concat())]);
         assert_ne!(a, b);
         assert_eq!(content_sha256(&a), content_sha256(&b));
         assert_ne!(content_sha256(&b), content_sha256(&c));

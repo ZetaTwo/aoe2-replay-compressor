@@ -2,31 +2,33 @@
 //!
 //! Every payload is read and written with binrw and round-trips byte for byte.
 //! Field names follow aoe2rec where the meaning is known; the rest are
-//! `unknown*`. Action bodies are kept as raw bytes.
+//! `unknown*`. Action bodies are kept as raw bytes. Reading only moves
+//! forward: it goes through [`NoSeek`], which refuses any seek.
 
-use binrw::io::Cursor;
+use binrw::io::{Cursor, NoSeek};
 use binrw::{BinRead, BinWrite, binrw};
 
 use crate::Error;
 use crate::replay::{Command, CommandKind};
 
-/// Type 0: periodic sync checksum block.
+/// Type 0: a per-player state checkpoint, after every `checksum_interval`-th
+/// sync (aoe2rec: `Checkpoint`).
 #[binrw]
 #[brw(little)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checksum {
-    /// Always 0 in observed replays.
-    pub unknown: u32,
-    /// One block per player slot; unused slots are all zero.
+    /// One lane per lobby slot; unused slots are all zero.
     pub players: [PlayerChecksum; 8],
+    /// Absolute world time in milliseconds, also in a restored game.
+    pub world_time: u32,
 }
 
-/// Per-player part of a [`Checksum`].
+/// One lobby slot's lane of a [`Checksum`].
 #[binrw]
 #[brw(little)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerChecksum {
-    /// Unknown counters; index 7 holds the player number in observed replays.
+    /// Unknown values.
     pub values: [u32; 11],
 }
 
@@ -71,8 +73,8 @@ pub struct Viewlock {
 #[brw(little)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chat {
-    /// `0xFFFFFFFF` in observed replays.
-    pub padding: u32,
+    /// The chat channel, -1 in observed replays; not the JSON's `channel`.
+    pub channel: i32,
     #[bw(try_calc = u32::try_from(text.len()))]
     len: u32,
     /// Message text; JSON in DE replays.
@@ -99,6 +101,18 @@ pub struct PreGame {
     pub number_of_chapters: u32,
     /// Distinguishes AoK from DE recordings.
     pub aok_or_de: u32,
+}
+
+/// Type 5 after the replay's first command: the recorded outcome of a trigger
+/// condition the replay cannot recompute. Seen in single-player campaigns.
+#[binrw]
+#[brw(little)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TriggerSync {
+    /// Index of the condition within its trigger, or -1 when it does not hold.
+    pub condition: i32,
+    /// Index of the trigger.
+    pub trigger: i32,
 }
 
 /// Type 6: post-game summary.
@@ -168,6 +182,8 @@ pub enum ParsedCommand {
     PreGame(PreGame),
     /// See [`PostGame`].
     PostGame(PostGame),
+    /// See [`TriggerSync`].
+    TriggerSync(TriggerSync),
     /// The end-of-replay marker.
     End,
 }
@@ -183,6 +199,7 @@ impl ParsedCommand {
             Self::Chat(_) => CommandKind::Chat,
             Self::PreGame(_) => CommandKind::PreGame,
             Self::PostGame(_) => CommandKind::PostGame,
+            Self::TriggerSync(_) => CommandKind::TriggerSync,
             Self::End => CommandKind::End,
         }
     }
@@ -193,7 +210,7 @@ impl ParsedCommand {
     ///
     /// Returns [`Error::Binary`] if a length does not fit in a u32.
     pub fn to_payload(&self) -> Result<Vec<u8>, Error> {
-        let mut out = Cursor::new(Vec::new());
+        let mut out = NoSeek::new(Vec::new());
         match self {
             Self::Checksum(c) => c.write(&mut out),
             Self::Action(c) => c.write(&mut out),
@@ -202,6 +219,7 @@ impl ParsedCommand {
             Self::Chat(c) => c.write(&mut out),
             Self::PreGame(c) => c.write(&mut out),
             Self::PostGame(c) => c.write(&mut out),
+            Self::TriggerSync(c) => c.write(&mut out),
             Self::End => Ok(()),
         }
         .map_err(Error::from_binrw)?;
@@ -226,6 +244,7 @@ impl Command<'_> {
             CommandKind::Chat => ParsedCommand::Chat(read_exact(data)?),
             CommandKind::PreGame => ParsedCommand::PreGame(read_exact(data)?),
             CommandKind::PostGame => ParsedCommand::PostGame(read_exact(data)?),
+            CommandKind::TriggerSync => ParsedCommand::TriggerSync(read_exact(data)?),
             CommandKind::End if data.is_empty() => ParsedCommand::End,
             CommandKind::End => return Err(Error::Malformed("end marker with a payload")),
         })
@@ -236,9 +255,9 @@ fn read_exact<T>(data: &[u8]) -> Result<T, Error>
 where
     T: for<'a> BinRead<Args<'a> = ()>,
 {
-    let mut cursor = Cursor::new(data);
-    let value = T::read_le(&mut cursor).map_err(Error::from_binrw)?;
-    if cursor.position() != data.len() as u64 {
+    let mut reader = NoSeek::new(Cursor::new(data));
+    let value = T::read_le(&mut reader).map_err(Error::from_binrw)?;
+    if reader.into_inner().position() != data.len() as u64 {
         return Err(Error::Malformed("payload has trailing bytes"));
     }
     Ok(value)
@@ -281,13 +300,27 @@ mod tests {
             panic!("unexpected commands: {typed:?}");
         };
         assert_eq!(chat.text, b"gg wp");
-        assert_eq!(chat.padding, 0xFFFF_FFFF);
+        assert_eq!(chat.channel, -1);
         assert_eq!(post.game_length, 2_038_965);
         assert_eq!(post.leaderboards[0].players[1].rank, 1001);
         assert_eq!(
             (action.body.as_slice(), action.world_time),
             (&[3u8, 1][..], 77)
         );
+    }
+
+    #[test]
+    fn checkpoint_ends_with_world_time() {
+        let mut payload = vec![0u8; 352];
+        payload.extend_from_slice(&123_456u32.to_le_bytes());
+        let command = Command {
+            kind: CommandKind::Checksum,
+            payload: &payload,
+        };
+        let ParsedCommand::Checksum(checkpoint) = command.parse().unwrap() else {
+            panic!("expected a checkpoint");
+        };
+        assert_eq!(checkpoint.world_time, 123_456);
     }
 
     #[test]
