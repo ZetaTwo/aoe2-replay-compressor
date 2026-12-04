@@ -340,7 +340,86 @@ Against exact mode: −12% one by one (428 → 377 MB), −15% as series
 (331 → 281 MB). That is less than the 16-file sample's −16%/−22%, so use
 the tournament numbers when quoting the gain.
 
+### Storage backend: per-replay frames with references (2026-12-03)
+
+Question: can a replay store keep appending and reading single replays at
+random, and still get the collection gain? Design tested: every replay is its
+own zstd frame (level 19, 128 MiB window), optionally compressed against
+earlier replays' bodies as a zstd prefix (`ref_prefix`, like `--patch-from`).
+Reading one replay then decodes at most its references plus itself.
+
+Data: the first 1000 replays of the corpus in upload order (Discord snowflake
+of the series zip), fakes and byte-identical duplicates removed. These turn
+out to be all wwcc: 395 series, mostly builds 128442 (784) and 130746 (213).
+Bodies in redeflate mode. Strategies, all causal (only earlier replays):
+
+- **anchor:** the first replay of each game build is stored alone; every later
+  replay of that build references it. At most 2 decodes.
+- **series first:** reference the series' first game (or, for a first game,
+  the build anchor).
+- **anchor + series first:** both, concatenated as one prefix.
+- **chain:** the previous game of the series, else the build anchor. Chains
+  get up to 7 deep.
+- **solid:** today's collection, one stream over everything (zstd CLI,
+  `-T6`), for comparison; no random access.
+
+| Replays | Original | Independent frames | anchor | series first | anchor + series | chain | solid |
+|---|---|---|---|---|---|---|---|
+| 10 | 61.8 MB | 4.42% | 3.44% (−22.2%) | 3.44% (−22.2%) | 3.43% (−22.3%) | 3.44% (−22.1%) | 3.13% (−29.1%) |
+| 100 | 457 MB | 5.22% | 3.78% (−27.6%) | 3.77% (−27.8%) | 3.77% (−27.9%) | 3.75% (−28.2%) | 3.62% (−30.6%) |
+| 1000 | 4.38 GB | 5.33% | 3.79% (−28.8%) | 3.78% (−29.1%) | 3.77% (−29.2%) | 3.77% (−29.2%) | 3.73% (−30.0%) |
+
+Percentages are of the original size; in brackets, the change against
+independent frames.
+
+- **Per replay** (redeflate): about 0.17 MB, against 4.4 MB originals here
+  (3.6–3.8%). Solid batches of 100: 16.5 MB per 100, ~0.165 MB each.
+  Build-anchor frames: 166 MB per 1000, ~0.166 MB each. Independent frames:
+  ~0.23 MB. Expect about 3.6–3.8% of each replay's size; on TCC3's 4.8 MB
+  average that is ~0.18 MB. Plain zstd-19 on replay files is ~15% (TCC3), so
+  about 4× larger. Preflate (exact) mode would add ~12–15%: its corrections
+  do not share between replays.
+- **Batches vs anchors:** the same size per replay, but a batch must be read
+  up to the wanted replay (most of 100 bodies, several hundred MB, on the
+  order of a second) and must fill up or be recompressed as it grows.
+  Anchor frames read in at most 2 frame decodes and are final on arrival.
+  The user found this very promising (2026-12-04); anchors are the
+  recommended design.
+- One reference per build captures nearly all of the solid stream's gain:
+  −28.8% against −30.0% at 1000 replays. Series references add only
+  0.1–0.4 points, so the anchor alone is the design to build on.
+- The gain grows with N only because more replays share an anchor; once a
+  build has its anchor, each new replay costs the same.
+- Not tested here: drift within a build over months, or many builds. The
+  earlier reference-header study (above) saw references stay good within an
+  era and lose much of their value across eras, so a store should start a
+  new anchor per build (as here) or per era.
+- Cost (single thread, CLI, 20 bodies): 1.2 s per frame alone, 1.4 s with an
+  anchor reference (+15%). Decoding with the reference is fast. Transposing a
+  body in redeflate mode is milliseconds. Ingesting a replay is about 1.5 s
+  of CPU at zstd-19.
+- The experiment compressed every replay 5 times (one per strategy) with a
+  decompression check each, about 2.5 hours on 6 threads for 1000 replays;
+  most of that is the 5× work, not the design. The code was a throwaway
+  example (`storage_experiment.rs`, not kept); the data prep took the series
+  zips in snowflake order across all corpus folders.
+
 ## Future work, by expected value
+
+0. **Storage backend format (the user's next goal).** The user plans a replay
+   storage system on top of this crate. Design from the experiment above: one
+   zstd frame per replay, compressed against its build's anchor (the first
+   replay of that build, stored alone); a content-addressed index (SHA-256 →
+   frame offset, length, anchor id) that also dedupes identical uploads.
+   Open questions: a new anchor per build or per era; anchor drift over
+   months (not measured); deletion (anchors must outlive the frames that
+   reference them, so reference counting or re-encoding); whether the frames
+   use preflate or redeflate mode; how this maps onto the container format
+   (today one compressed stream per file). Nothing is implemented yet.
+
+Headers are about 85–90% of the output even in redeflate mode, so ideas that
+leave them alone can gain only a few percent. Suggested order: the quick
+measurements in 2 and 4 first, then the real effort on 1.
 
 1. **Parsing the header** (map tiles, player and object data) for column-wise
    encoding, e.g. terrain and elevation as planes. The user's preferred
