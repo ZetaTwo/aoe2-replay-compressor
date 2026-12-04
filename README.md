@@ -47,6 +47,7 @@ aoe2-replay-compressor decode game.aoe2record.a2rc       # writes game.aoe2recor
 aoe2-replay-compressor encode g1.aoe2record g2.aoe2record g3.aoe2record -o series.a2rc
 aoe2-replay-compressor decode series.a2rc                # writes series/g1.aoe2record, ...
 aoe2-replay-compressor inspect game.aoe2record           # chapters and command counts
+aoe2-replay-compressor roundtrip replays/ series.zip     # check that replays round-trip
 aoe2-replay-compressor bench replays/                    # compare compression methods
 ```
 

@@ -1,6 +1,7 @@
 //! Command-line interface for the AoE2:DE replay compressor.
 
 mod bench;
+mod roundtrip;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,22 @@ enum Command {
         /// A .aoe2record or .a2rc file.
         input: PathBuf,
     },
+    /// Encode and decode replays and report where any differs from its original.
+    ///
+    /// Takes replay files, .zip archives of replays (as in the aoe2rec corpus)
+    /// and directories of either. Also counts chapters whose headers or
+    /// commands could not be parsed, which still round-trip but compress worse.
+    Roundtrip {
+        /// Replay files, .zip archives or directories containing them.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// How to store chapter headers; `redeflate` compares content.
+        #[arg(long, value_enum, default_value_t = Headers::Preflate)]
+        headers: Headers,
+        /// List every replay, not only failures.
+        #[arg(long)]
+        all: bool,
+    },
     /// Compare compression of plain and re-encoded replays.
     Bench {
         /// Replay files or directories containing them.
@@ -189,6 +206,15 @@ fn main() -> Result<()> {
             }
         }
         Command::Inspect { input } => inspect(&read(&input)?)?,
+        Command::Roundtrip {
+            paths,
+            headers,
+            all,
+        } => {
+            if !roundtrip::run(&paths, headers.into(), all)? {
+                bail!("some replays did not round-trip");
+            }
+        }
         Command::Bench {
             paths,
             series,

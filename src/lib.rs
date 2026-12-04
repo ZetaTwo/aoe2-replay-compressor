@@ -222,6 +222,25 @@ pub mod internals {
     pub use crate::transpose::transpose;
     pub use crate::transpose_bytes;
 
+    /// Inflates a chapter header if it is exactly one raw-deflate stream.
+    pub fn inflate_header(zheader: &[u8]) -> Option<Vec<u8>> {
+        crate::header::inflate_plain(zheader)
+    }
+
+    /// Transposes a replay, serializes and reads back the body, and rebuilds
+    /// the replay: [`crate::encode`] and [`crate::decode`] without compression
+    /// or verification, for diagnosing round-trip failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the body cannot be written, read or rebuilt.
+    pub fn reencode(original: &[u8], options: &crate::Options) -> Result<Vec<u8>, crate::Error> {
+        use binrw::BinRead;
+        let bytes = transpose_bytes(original, options)?;
+        let mut reader = binrw::io::NoSeek::new(binrw::io::Cursor::new(bytes.as_slice()));
+        let body = Body::read(&mut reader).map_err(crate::Error::from_binrw)?;
+        crate::transpose::untranspose(&body)
+    }
 }
 
 /// Builds the uncompressed container body for a replay: the data [`encode`]

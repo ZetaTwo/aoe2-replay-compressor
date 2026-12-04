@@ -24,7 +24,7 @@ transpose = []
 # Delta-encode and column-split the per-type streams.
 delta = ["transpose"]
 # The command-line tool and its dependencies.
-cli = ["dep:anyhow", "dep:clap", "dep:tracing-subscriber"]
+cli = ["dep:anyhow", "dep:clap", "dep:tracing-subscriber", "dep:zip"]
 
 [dependencies]
 anyhow = { version = "1.0.105", optional = true }
@@ -41,6 +41,8 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"], optional = true }
 zstd = "0.14.5"
+# Reading replays from series archives (the aoe2rec corpus) in the CLI.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"], optional = true }
 
 [lints.rust]
 missing_docs = "warn"

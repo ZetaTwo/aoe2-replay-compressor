@@ -27,6 +27,23 @@ User-facing documentation lives in README.md.
 - `scripts/fetch-testdata.sh [count] [gs-prefix]` fills `testdata/` (gitignored)
   from `gs://aoe2-tournament-replays/tcc3/` by default, plus aoe2rec's 9-chapter
   sample `Fallingstar_vs_Eden_multichapter.aoe2record`.
+- **The full corpus is local** in `../aoe2rec/corpus/`: the whole bucket as it
+  was on 2026-12-01 (13 tournament folders, 4570 series zips, plus 190 loose
+  replays in `bench/`; builds 2024-11 to 2026-11, save versions 63.0–68.9). It is
+  the user's aoe2rec checkout; read it, never write to it. ttlc is all 63.0,
+  and has the single-player campaign replays with triggers (`TriggerSync`).
+- `aoe2-replay-compressor roundtrip [--headers MODE] [--all] <files|zips|dirs>`
+  encodes and decodes every replay (zips as in the corpus are read directly)
+  and prints, for each one that fails, the first differing section and file
+  offset (chapter offsets, header, command *n*, tail, trailing bytes). It also
+  counts headers stored raw and chapters with unframed tails, which round-trip
+  but compress badly, so it doubles as a parser health check. It compresses at
+  zstd-3, since the level does not affect correctness. Whole corpus:
+  `roundtrip ../aoe2rec/corpus/*/`. Last run (2026-12-04, `--headers
+  redeflate`, 11 minutes on 8 cores): all 14054 replays round-trip, no raw
+  headers, no unframed tails, no trailing bytes; 2044 fakes skipped; 2 known
+  broken archives in spec-2-nomad (truncated; PPMd) listed as unreadable. A
+  preflate-mode run would take about 2 hours (preflate costs ~4 s a replay).
 - `cargo run --release -- bench testdata` compares the plain file with this
   build's encoding. `scripts/bench-steps.sh` builds each feature set into
   `target/steps-*` and prints the combined per-step table used in the README.
