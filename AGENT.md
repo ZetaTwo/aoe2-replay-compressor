@@ -209,6 +209,42 @@ All integers are little-endian. A blob is a `u32` length followed by the bytes.
   in 0.3; older decoders reject files that contain it ("unknown command
   kind").
 
+### Frames and archives (`src/archive/`)
+
+- **Frame** (`frame.rs`): `A2RF`, `u8` version 1, `u8` flags (1 = has a
+  reference, 2 = has a content hash), `[32]` id (SHA-256 of the original),
+  `u64` original length, `u32` build (metadata only; 0 = unknown), optional
+  `[32]` content hash, optional `[32]` reference id, `u64` body length, `u64`
+  zstd data length, then a 4-byte check (truncated SHA-256 of the header so
+  far) and one zstd frame (window 2^27, LDM, checksum, content size) of a
+  single-entry container body, compressed with `ref_prefix` = the anchor's
+  body. The check exists because redeflate decoding cannot verify the id or
+  the original length.
+- **Anchors** are just frames without a reference, named by their id. The
+  user decided (2026-12-06) that anchors must not be tied to game builds: the
+  caller chooses them. `is_good_anchor` (one chapter, fully parsed, ends with
+  the end marker, header inflates) and `replay_build` (the `u32` at offset 16
+  of the inflated first header) are helpers for that choice. On the 14
+  testdata replays, one anchor for two builds 9k apart was 3.3% smaller in
+  total than one anchor per build.
+- **Archive file** (`store.rs`): `A2RA`, `u8` version 1, `u8` flags 0, frames
+  back to back, and when sealed an index (`A2RI`, `u32` count, 65-byte
+  entries: id, offset, length, original length, build, flags 1 = exact,
+  `u32` reference as an index position) plus a 20-byte trailer (`u64` index
+  offset, `u64` index length, `A2RE`). `Archive::open` walks the frames,
+  truncates a torn last frame and drops the index; readers check each
+  frame's id against the index, since the index has no checksum of its own.
+  The current anchor is not stored: on open it is the reference of the last
+  referenced frame, else the first standalone frame that decodes to a good
+  anchor. Each archive is self-contained: anchors never cross archives.
+- **examples/s3-store:** a separate crate (own `[workspace]` and lock file,
+  outside the package `include`). One object per frame (`frames/<id>`) and a
+  pointer to the current anchor (`anchor`), written after the frame: created
+  with `PutMode::Create` for the first anchor, overwritten by
+  `put --new-anchor`. `smoke-test.sh` runs it against SeaweedFS in a
+  container (the `minio/minio` image is no longer published); CI runs it in
+  the `s3-example` job.
+
 ## Research results
 
 Measured with zstd-19 unless noted, on 15 TCC3 replays (G1b excluded) plus the
@@ -415,7 +451,11 @@ independent frames.
    months (not measured); deletion (anchors must outlive the frames that
    reference them, so reference counting or re-encoding); whether the frames
    use preflate or redeflate mode; how this maps onto the container format
-   (today one compressed stream per file). Nothing is implemented yet.
+   (today one compressed stream per file). Implemented in 0.3 as
+   `archive` (frames, `.a2ra` files) and `examples/s3-store` (one object per
+   replay, the user's preferred layout); the caller picks anchors. Still
+   open: when to start a new anchor (drift over months and patches, not
+   measured), deletion, and measuring the S3 layout at scale.
 
 Headers are about 85–90% of the output even in redeflate mode, so ideas that
 leave them alone can gain only a few percent. Suggested order: the quick

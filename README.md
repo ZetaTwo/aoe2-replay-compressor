@@ -49,6 +49,12 @@ aoe2-replay-compressor decode series.a2rc                # writes series/g1.aoe2
 aoe2-replay-compressor inspect game.aoe2record           # chapters and command counts
 aoe2-replay-compressor roundtrip replays/ series.zip     # check that replays round-trip
 aoe2-replay-compressor bench replays/                    # compare compression methods
+
+# An archive: many replays, each readable on its own (see "Storing many replays")
+aoe2-replay-compressor archive add 2026-12-06.a2ra replays/ --seal  # prints each replay's id
+aoe2-replay-compressor archive add --new-anchor 2026-12-06.a2ra new-patch/   # first replay is the new anchor
+aoe2-replay-compressor archive list 2026-12-06.a2ra
+aoe2-replay-compressor archive get 2026-12-06.a2ra 7e8358 -o game.aoe2record
 ```
 
 Run `aoe2-replay-compressor <command> --help` to see all options, including the
@@ -110,9 +116,58 @@ decode every file. The command-line tool is behind the `cli` feature, also on by
 default; use `default-features = false, features = ["delta"]` to depend on the
 library alone.
 
+## Storing many replays
+
+Replays share most of their data. Compressing them together saves about 30%
+over compressing each alone, but a collection (`encode_collection`) must be
+decoded from the start and cannot grow. The `archive` module keeps the gain
+with random access and appending: each replay is its own *frame*, compressed
+against an *anchor*, another frame stored alone, which the frame names by its
+id. Reading a replay takes at most two frame decodes. On 1000 corpus replays
+this costs about 0.17 MB per replay, 3.8% of the original. Frames use the
+redeflate mode by default.
+
+Which anchor a replay uses is up to you; one similar replay is enough, and
+one per game era is plenty. A frame's id is the SHA-256 of its original
+replay, so frames can be stored under their ids:
+
+```rust,no_run
+use aoe2_replay_compressor::archive::{
+    ArchiveOptions, decode_anchor, decode_frame, encode_frame, read_frame_info,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let options = ArchiveOptions::default();
+    let first = encode_frame(&std::fs::read("g1.aoe2record")?, &options, None)?;
+    let anchor = first.anchor().expect("stored alone, so usable as an anchor");
+    let second = encode_frame(&std::fs::read("g2.aoe2record")?, &options, Some(&anchor))?;
+    // Store first.bytes() and second.bytes() under first.info().id, second.info().id.
+
+    // Reading: the frame header names the anchor it needs.
+    let info = read_frame_info(second.bytes())?;
+    assert_eq!(info.reference, Some(first.info().id));
+    let anchor = decode_anchor(first.bytes())?;
+    let replay = decode_frame(second.bytes(), Some(&anchor))?;
+    println!("{} bytes", replay.len());
+    Ok(())
+}
+```
+
+`is_good_anchor` rejects replays that make poor anchors (several chapters,
+unparsed data), and `replay_build` reads the game build, for choosing anchors
+by game version. [`examples/s3-store`](examples/s3-store) stores one object per
+replay in S3-compatible storage this way, with a pointer to the current anchor.
+
+`archive::Archive` writes frames to an append-only file (`.a2ra`) that dedupes
+replays and keeps a current anchor: the first good replay, until you start a
+new one with `append_anchor`. It is meant for a bounded set, such as a day's
+replays, and survives a crash mid-append. `Archive::finish` seals it with an
+index; `ArchiveReader` reads it from a file or any `ReadAt` source, and
+`read_trailer` and `read_index` locate frames for ranged reads.
+
 ## File format stability
 
-The `.a2rc` format is not stable yet. During 0.x, files may need the same minor
+The `.a2rc`, frame and `.a2ra` formats are not stable yet. During 0.x, files may need the same minor
 version of this crate to decode (0.2.x for files written by 0.2.x). Keep the
 original replays if you need long-term storage. The aim is to freeze format
 version 1 soon. After that, new releases will always decode files written by
