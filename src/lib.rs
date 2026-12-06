@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+pub mod archive;
 mod codec;
 pub mod commands;
 mod container;
@@ -80,8 +81,26 @@ pub enum Error {
     /// the details.
     #[error("deflate reconstruction failed")]
     Preflate(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// Compression or decompression failed.
-    #[error("compression error")]
+    /// A frame needs a different anchor than the one given.
+    #[error("frame needs anchor {expected} but was given {actual:?}")]
+    WrongReference {
+        /// Id of the anchor the frame was compressed against.
+        expected: String,
+        /// Id of the anchor given, if any.
+        actual: Option<String>,
+    },
+    /// A frame cannot be an anchor: it was stored with a reference itself.
+    #[error("replay {0} has a reference, so it cannot be an anchor")]
+    NotAnAnchor(String),
+    /// The archive has no index; it was not sealed with
+    /// [`archive::Archive::finish`].
+    #[error("archive is not sealed")]
+    NotSealed,
+    /// The archive does not hold the requested replay.
+    #[error("no replay {0} in the archive")]
+    NotFound(String),
+    /// Reading, writing, compression or decompression failed.
+    #[error("I/O or compression error")]
     Io(#[from] std::io::Error),
 }
 
@@ -490,40 +509,67 @@ pub fn decode_collection(encoded: &[u8]) -> Result<Vec<Entry>, Error> {
 fn decode_entry(entry: &EntryHeader, body: &[u8]) -> Result<Entry, Error> {
     let name = String::from_utf8(entry.name.clone())
         .map_err(|_| Error::Malformed("replay name is not UTF-8"))?;
+    let data = rebuild(
+        body,
+        &Expected {
+            name: &name,
+            sha256: &entry.sha256,
+            original_len: entry.original_len,
+            content_sha256: entry.content_sha256.as_ref(),
+        },
+    )?;
+    Ok(Entry { name, data })
+}
+
+/// What a decoded replay is checked against.
+pub(crate) struct Expected<'a> {
+    /// Name for error messages.
+    pub name: &'a str,
+    /// SHA-256 of the original.
+    pub sha256: &'a [u8; 32],
+    /// Length of the original.
+    pub original_len: u64,
+    /// For inexact (redeflate) encodings: the content hash to check instead.
+    pub content_sha256: Option<&'a [u8; 32]>,
+}
+
+/// Rebuilds a replay from its serialized body and verifies it.
+pub(crate) fn rebuild(body: &[u8], expected: &Expected<'_>) -> Result<Vec<u8>, Error> {
     let body = Body::read(&mut NoSeek::new(Cursor::new(body))).map_err(Error::from_binrw)?;
     let data = transpose::untranspose(&body)?;
+    let name = || expected.name.to_owned();
 
-    if let Some(expected) = entry.content_sha256 {
+    if let Some(content) = expected.content_sha256 {
         let actual = content_sha256(&data);
-        if actual != expected {
+        if actual != *content {
             return Err(Error::ContentMismatch {
-                name,
-                expected: hex(&expected),
+                name: name(),
+                expected: hex(content),
                 actual: hex(&actual),
             });
         }
-        return Ok(Entry { name, data });
+        return Ok(data);
     }
-    if data.len() as u64 != entry.original_len {
+    if data.len() as u64 != expected.original_len {
         return Err(Error::LengthMismatch {
-            name,
-            expected: entry.original_len,
+            name: name(),
+            expected: expected.original_len,
             actual: data.len() as u64,
         });
     }
     let actual: [u8; 32] = Sha256::digest(&data).into();
-    if actual != entry.sha256 {
+    if actual != *expected.sha256 {
         return Err(Error::HashMismatch {
-            name,
-            expected: hex(&entry.sha256),
+            name: name(),
+            expected: hex(expected.sha256),
             actual: hex(&actual),
         });
     }
-    Ok(Entry { name, data })
+    Ok(data)
 }
 
 /// Lowercase hex encoding.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes
         .iter()

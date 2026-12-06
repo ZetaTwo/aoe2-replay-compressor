@@ -90,6 +90,28 @@ pub fn inflate_plain(zheader: &[u8]) -> Option<Vec<u8>> {
     Some(plain)
 }
 
+/// The first `n` inflated bytes of a raw-deflate header, without inflating
+/// the rest.
+pub fn inflate_prefix(zheader: &[u8], n: usize) -> Option<Vec<u8>> {
+    let mut inflater = Decompress::new(false);
+    let mut plain = Vec::with_capacity(n);
+    while plain.len() < n {
+        let consumed = usize::try_from(inflater.total_in()).ok()?;
+        let written = inflater.total_out();
+        let status = inflater
+            .decompress_vec(&zheader[consumed..], &mut plain, FlushDecompress::None)
+            .ok()?;
+        if status == Status::StreamEnd || inflater.total_out() == written {
+            break;
+        }
+    }
+    // The buffer may have room for more than `n`.
+    (plain.len() >= n).then(|| {
+        plain.truncate(n);
+        plain
+    })
+}
+
 /// Returns the inflated header with preflate corrections, or `None` if the
 /// stream is not exactly one deflate stream that preflate recreates bit for bit.
 fn inflate(zheader: &[u8]) -> Result<Option<StoredHeader>, Error> {

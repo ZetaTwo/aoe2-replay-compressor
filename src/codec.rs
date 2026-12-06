@@ -151,9 +151,98 @@ pub fn decompress(codec: Codec, data: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// Converts a zstd error code.
+fn zstd_error(code: usize) -> Error {
+    Error::Io(std::io::Error::other(zstd::zstd_safe::get_error_name(code)))
+}
+
+/// Compresses `data` as one zstd frame (long window, content checksum) that
+/// may refer to `prefix`: the same bytes must be given to
+/// [`decompress_with_prefix`]. An empty prefix means a standalone frame.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if zstd rejects the level or the data.
+pub fn compress_with_prefix(data: &[u8], prefix: &[u8], level: i32) -> Result<Vec<u8>, Error> {
+    use zstd::zstd_safe::{CCtx, CParameter};
+    let mut cctx = CCtx::create();
+    for parameter in [
+        CParameter::CompressionLevel(level),
+        CParameter::WindowLog(LONG_WINDOW_LOG),
+        CParameter::EnableLongDistanceMatching(true),
+        CParameter::ChecksumFlag(true),
+        CParameter::ContentSizeFlag(true),
+    ] {
+        cctx.set_parameter(parameter).map_err(zstd_error)?;
+    }
+    if !prefix.is_empty() {
+        cctx.ref_prefix(prefix).map_err(zstd_error)?;
+    }
+    let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(data.len()));
+    cctx.compress2(&mut out, data).map_err(zstd_error)?;
+    Ok(out)
+}
+
+/// Decompresses a frame written by [`compress_with_prefix`] with the same
+/// `prefix`, which must hold exactly `len` bytes.
+///
+/// # Errors
+///
+/// Returns an error if the frame is corrupt, was compressed against another
+/// prefix (its checksum fails), or does not hold `len` bytes.
+pub fn decompress_with_prefix(frame: &[u8], prefix: &[u8], len: u64) -> Result<Vec<u8>, Error> {
+    use zstd::zstd_safe::{DCtx, DParameter};
+    if len > MAX_BODY_LEN
+        || zstd::zstd_safe::get_frame_content_size(frame)
+            .ok()
+            .flatten()
+            != Some(len)
+    {
+        return Err(Error::Malformed("frame size does not match its header"));
+    }
+    let len = usize::try_from(len).map_err(|_| Error::Malformed("oversized body"))?;
+    let mut dctx = DCtx::create();
+    dctx.set_parameter(DParameter::WindowLogMax(LONG_WINDOW_LOG))
+        .map_err(zstd_error)?;
+    if !prefix.is_empty() {
+        dctx.ref_prefix(prefix).map_err(zstd_error)?;
+    }
+    let mut out = Vec::with_capacity(len);
+    dctx.decompress(&mut out, frame).map_err(zstd_error)?;
+    if out.len() != len {
+        return Err(Error::Truncated);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_frames_need_their_prefix() {
+        let prefix: Vec<u8> = (0..50_000u32)
+            .flat_map(|i| (i % 1000).to_le_bytes())
+            .collect();
+        let data: Vec<u8> = prefix
+            .iter()
+            .rev()
+            .copied()
+            .chain(prefix.iter().copied())
+            .collect();
+        let alone = compress_with_prefix(&data, &[], 3).unwrap();
+        let referenced = compress_with_prefix(&data, &prefix, 3).unwrap();
+        assert!(referenced.len() < alone.len());
+        let len = data.len() as u64;
+        assert_eq!(decompress_with_prefix(&alone, &[], len).unwrap(), data);
+        assert_eq!(
+            decompress_with_prefix(&referenced, &prefix, len).unwrap(),
+            data
+        );
+        let wrong: Vec<u8> = prefix.iter().map(|b| b ^ 1).collect();
+        assert!(decompress_with_prefix(&referenced, &wrong, len).is_err());
+        assert!(decompress_with_prefix(&alone, &[], len + 1).is_err());
+    }
 
     #[test]
     fn both_backends_round_trip() {

@@ -10,6 +10,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use aoe2_replay_compressor::archive::{Archive, ArchiveOptions, ArchiveReader, FrameId};
 use aoe2_replay_compressor::internals::{StoredHeader, transpose};
 use aoe2_replay_compressor::replay::{self, END_MARKER};
 use aoe2_replay_compressor::{
@@ -103,6 +104,12 @@ fn regenerate_golden_fixtures() {
     );
     let series = encode_collection(&[(SERIES[0], &g1), (SERIES[1], &g2)], Options::default());
     write("series-zstd.a2rc", &series.unwrap());
+
+    let path = fixture("series.a2ra");
+    let _ = std::fs::remove_file(&path);
+    let mut archive = Archive::create(&path, ArchiveOptions::default()).unwrap();
+    archive.append_all(&[&g1, &g2]).unwrap();
+    archive.finish().unwrap();
 }
 
 #[test]
@@ -148,4 +155,22 @@ fn series_fixture_decodes() {
         decode_collection(&read("series-zstd.a2rc")).unwrap(),
         expected
     );
+}
+
+#[test]
+fn archive_fixture_decodes() {
+    let reader = ArchiveReader::new(read("series.a2ra")).unwrap();
+    let entries = reader.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].reference, None);
+    assert_eq!(entries[1].reference, Some(entries[0].id));
+    for name in SERIES {
+        let original = read(name);
+        let decoded = reader.get(&FrameId::of(&original)).unwrap();
+        assert_eq!(
+            content_sha256(&decoded),
+            content_sha256(&original),
+            "{name}"
+        );
+    }
 }
