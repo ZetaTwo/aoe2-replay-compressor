@@ -124,7 +124,7 @@ impl FromStr for FrameId {
             return Err(Error::Malformed("a frame id is 64 hex digits"));
         }
         let mut id = [0; 32];
-        for (out, pair) in id.iter_mut().zip(bytes.chunks_exact(2)) {
+        for (out, pair) in id.iter_mut().zip(bytes.as_chunks::<2>().0) {
             let pair = std::str::from_utf8(pair).map_err(|_| Error::Malformed("not hex"))?;
             *out = u8::from_str_radix(pair, 16).map_err(|_| Error::Malformed("not hex"))?;
         }
