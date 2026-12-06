@@ -1,0 +1,19 @@
+[package]
+name = "s3-store"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+description = "Example: replays in S3-compatible object storage, one object per replay"
+
+# Not part of the main package's workspace.
+[workspace]
+
+[dependencies]
+anyhow = "1.0.105"
+aoe2-replay-compressor = { path = "../..", default-features = false, features = ["delta"] }
+clap = { version = "4.6.10", features = ["derive"] }
+object_store = { version = "0.14.2", features = ["aws"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util"] }
+url = "2.5.9"

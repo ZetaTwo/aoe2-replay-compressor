@@ -69,3 +69,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --locked
+
+  # The S3 example: its own crate, run against SeaweedFS in a container.
+  s3-example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/s3-store
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/s3-store
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -- -D warnings
+      - run: ./smoke-test.sh
