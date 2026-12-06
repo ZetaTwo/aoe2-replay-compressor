@@ -101,7 +101,7 @@ pub fn run(paths: &[PathBuf], headers: HeaderMode, verbose: bool) -> Result<bool
 }
 
 /// Files, archives and the files and archives directly inside directories.
-fn collect(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(crate) fn collect(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut inputs = Vec::new();
     for path in paths {
         if path.is_dir() {
@@ -130,7 +130,7 @@ fn is_replay(path: &Path) -> bool {
     has_extension(path, "aoe2record")
 }
 
-fn is_zip(path: &Path) -> bool {
+pub(crate) fn is_zip(path: &Path) -> bool {
     has_extension(path, "zip")
 }
 
@@ -165,7 +165,7 @@ fn check_input(path: &Path, options: &Options) -> (Vec<Report>, Totals) {
 }
 
 /// The `.aoe2record` members of an archive.
-fn read_zip(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+pub(crate) fn read_zip(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     use std::io::Read;
     let file = std::fs::File::open(path)?;
     let mut archive = zip::ZipArchive::new(file)?;

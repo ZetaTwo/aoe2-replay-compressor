@@ -1,5 +1,6 @@
 //! Command-line interface for the AoE2:DE replay compressor.
 
+mod archive_cmd;
 mod bench;
 mod roundtrip;
 
@@ -130,6 +131,62 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Headers::Preflate)]
         headers: Headers,
     },
+    /// Store replays in an append-only archive, each readable on its own.
+    ///
+    /// Replays are compressed against an anchor, an earlier replay stored
+    /// alone, which saves about 30% over compressing each alone.
+    #[command(subcommand)]
+    Archive(ArchiveCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum ArchiveCommand {
+    /// Append replays to an archive, creating it if needed, and print their ids.
+    Add {
+        /// The archive (.a2ra).
+        archive: PathBuf,
+        /// Replay files, .zip archives of replays, or directories containing them.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// zstd level (1-22) for new replays.
+        #[arg(short, long, default_value_t = 19)]
+        level: i32,
+        /// How to store chapter headers of new replays. `redeflate` decodes to
+        /// replays whose headers are compressed differently (same content).
+        #[arg(long, value_enum, default_value_t = Headers::Redeflate)]
+        headers: Headers,
+        /// Store the first replay alone as a new anchor, which later replays
+        /// are compressed against (by default, the archive's current anchor),
+        /// for example when a new game version comes out.
+        #[arg(long)]
+        new_anchor: bool,
+        /// Seal the archive afterwards.
+        #[arg(long)]
+        seal: bool,
+    },
+    /// Seal an archive: write the index that readers use.
+    Seal {
+        /// The archive (.a2ra).
+        archive: PathBuf,
+    },
+    /// List the replays in an archive.
+    List {
+        /// The archive (.a2ra).
+        archive: PathBuf,
+    },
+    /// Decode one replay from an archive.
+    Get {
+        /// The archive (.a2ra).
+        archive: PathBuf,
+        /// The replay's id, or a unique prefix of it.
+        id: String,
+        /// Output file [default: <id>.aoe2record].
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Overwrite the output if it exists.
+        #[arg(short, long)]
+        force: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -227,6 +284,27 @@ fn main() -> Result<()> {
                 bench::run(&paths, &options)?;
             }
         }
+        Command::Archive(command) => match command {
+            ArchiveCommand::Add {
+                archive,
+                inputs,
+                level,
+                headers,
+                new_anchor,
+                seal,
+            } => {
+                let options = archive_cmd::options(headers.into(), level)?;
+                archive_cmd::add(&archive, &inputs, options, new_anchor, seal)?;
+            }
+            ArchiveCommand::Seal { archive } => archive_cmd::seal(&archive)?,
+            ArchiveCommand::List { archive } => archive_cmd::list(&archive)?,
+            ArchiveCommand::Get {
+                archive,
+                id,
+                output,
+                force,
+            } => archive_cmd::get(&archive, &id, output, force)?,
+        },
     }
     Ok(())
 }
