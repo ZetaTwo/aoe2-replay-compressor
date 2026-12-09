@@ -91,6 +91,7 @@ dependencies = [
  "tracing-subscriber",
  "zip",
  "zstd",
+ "zstd-safe",
 ]
 
 [[package]]

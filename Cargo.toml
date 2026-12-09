@@ -41,6 +41,9 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"], optional = true }
 zstd = "0.14.5"
+# `alloc`: contexts that own their prefix (`CCtx::set_prefix`), so one context per
+# thread can be reused across frames.
+zstd-safe = { version = "8.4.0", features = ["alloc"] }
 # Reading replays from series archives (the aoe2rec corpus) in the CLI.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"], optional = true }
 

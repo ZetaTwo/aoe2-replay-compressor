@@ -203,6 +203,58 @@ pub fn compress_with_prefix_search(
     Ok(out)
 }
 
+thread_local! {
+    /// One compression context per thread, reused by [`compress_with_anchor`]:
+    /// creating one allocates and clears the match tables (hundreds of MB at
+    /// level 19 with a 2^27 window).
+    static CCTX: std::cell::RefCell<Option<zstd_safe::CCtx<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`compress_with_prefix_search`] with a shared prefix, on this thread's
+/// reused compression context.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if zstd rejects the level, the search log or the data.
+pub fn compress_with_anchor(
+    data: &[u8],
+    prefix: Option<std::sync::Arc<[u8]>>,
+    level: i32,
+    search_log: Option<u32>,
+) -> Result<Vec<u8>, Error> {
+    use zstd_safe::{CCtx, CParameter, ResetDirective};
+    CCTX.with_borrow_mut(|slot| {
+        let cctx = slot.get_or_insert_with(CCtx::create);
+        // Also unloads the previous frame's prefix.
+        cctx.reset(ResetDirective::SessionAndParameters)
+            .map_err(zstd_error)?;
+        for parameter in [
+            CParameter::CompressionLevel(level),
+            CParameter::WindowLog(LONG_WINDOW_LOG),
+            CParameter::EnableLongDistanceMatching(true),
+            CParameter::ChecksumFlag(true),
+            CParameter::ContentSizeFlag(true),
+        ] {
+            cctx.set_parameter(parameter).map_err(zstd_error)?;
+        }
+        if let Some(search_log) = search_log {
+            cctx.set_parameter(CParameter::SearchLog(search_log))
+                .map_err(zstd_error)?;
+        }
+        if let Some(prefix) = prefix.filter(|p| !p.is_empty()) {
+            cctx.set_prefix(prefix).map_err(zstd_error)?;
+        }
+        let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(data.len()));
+        let res = cctx.compress2(&mut out, data).map_err(zstd_error);
+        if res.is_err() {
+            // Don't keep a context in an unknown state.
+            *slot = None;
+        }
+        res.map(|_| out)
+    })
+}
+
 /// Decompresses a frame written by [`compress_with_prefix`] with the same
 /// `prefix`, which must hold exactly `len` bytes.
 ///

@@ -329,9 +329,8 @@ pub fn encode_frame(
     };
     let body: Arc<[u8]> = crate::body_bytes(&transposed, replay.len())?.into();
     drop(transposed);
-    let prefix = reference.map_or(&[][..], |a| &a.body);
-    let data =
-        codec::compress_with_prefix_search(&body, prefix, options.level, options.search_log)?;
+    let prefix = reference.map(|a| Arc::clone(&a.body));
+    let data = codec::compress_with_anchor(&body, prefix, options.level, options.search_log)?;
 
     let flags = if reference.is_some() { REFERENCE } else { 0 }
         | if content.is_some() { CONTENT } else { 0 };
