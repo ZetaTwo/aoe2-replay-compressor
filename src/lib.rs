@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use tracing::debug;
 
 pub use codec::{Codec, Compression};
-use container::{Body, EntryHeader, FLAG_CONTENT_HASH, FORMAT_VERSION, FileHeader};
+use container::{Body, EntryHeader, FLAG_CONTENT_HASH, FORMAT_VERSION, FileHeader, StoredHeader};
 use rayon::prelude::*;
 
 /// Errors from encoding or decoding.
@@ -558,7 +558,14 @@ pub(crate) fn rebuild(body: &[u8], expected: &Expected<'_>) -> Result<Vec<u8>, E
     let name = || expected.name.to_owned();
 
     if let Some(content) = expected.content_sha256 {
-        let actual = content_sha256(&data);
+        // The headers' plain text is in the body: hash that instead of inflating the
+        // headers that untranspose just deflated.
+        let actual = content_sha256_of(&replay::parse(&data), |i, zheader| {
+            match body.chapters.get(i).map(|c| &c.header) {
+                Some(StoredHeader::Plain(plain)) => Some(Cow::Borrowed(&plain.bytes[..])),
+                _ => header::inflate_plain(zheader).map(Cow::Owned),
+            }
+        });
         if actual != *content {
             return Err(Error::ContentMismatch {
                 name: name(),
