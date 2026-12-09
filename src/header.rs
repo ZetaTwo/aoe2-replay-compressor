@@ -21,7 +21,7 @@ use crate::container::{Blob, StoredHeader};
 use crate::{Error, HeaderMode};
 
 /// Deflate level used when re-deflating headers on decode.
-const REDEFLATE_LEVEL: u32 = 6;
+const REDEFLATE_LEVEL: u32 = 3;
 
 /// Stores a header as `mode` asks where that is possible, otherwise raw.
 pub fn store(zheader: &[u8], mode: HeaderMode) -> StoredHeader {
