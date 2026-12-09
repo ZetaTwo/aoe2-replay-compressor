@@ -164,6 +164,22 @@ fn zstd_error(code: usize) -> Error {
 ///
 /// Returns [`Error::Io`] if zstd rejects the level or the data.
 pub fn compress_with_prefix(data: &[u8], prefix: &[u8], level: i32) -> Result<Vec<u8>, Error> {
+    compress_with_prefix_search(data, prefix, level, None)
+}
+
+/// [`compress_with_prefix`] with the match finder's search depth (zstd's
+/// `searchLog`) set instead of the level's default. The decoder does not
+/// need to know it.
+///
+/// # Errors
+///
+/// Returns [`Error::Io`] if zstd rejects the level, the search log or the data.
+pub fn compress_with_prefix_search(
+    data: &[u8],
+    prefix: &[u8],
+    level: i32,
+    search_log: Option<u32>,
+) -> Result<Vec<u8>, Error> {
     use zstd::zstd_safe::{CCtx, CParameter};
     let mut cctx = CCtx::create();
     for parameter in [
@@ -174,6 +190,10 @@ pub fn compress_with_prefix(data: &[u8], prefix: &[u8], level: i32) -> Result<Ve
         CParameter::ContentSizeFlag(true),
     ] {
         cctx.set_parameter(parameter).map_err(zstd_error)?;
+    }
+    if let Some(search_log) = search_log {
+        cctx.set_parameter(CParameter::SearchLog(search_log))
+            .map_err(zstd_error)?;
     }
     if !prefix.is_empty() {
         cctx.ref_prefix(prefix).map_err(zstd_error)?;

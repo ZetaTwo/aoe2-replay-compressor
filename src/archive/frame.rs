@@ -164,6 +164,9 @@ pub struct ArchiveOptions {
     pub headers: HeaderMode,
     /// zstd level, 1–22 (default 19).
     pub level: i32,
+    /// zstd match-finder search depth (`searchLog`), or `None` for the level's
+    /// default. Only changes how hard the encoder looks, not the format.
+    pub search_log: Option<u32>,
 }
 
 impl Default for ArchiveOptions {
@@ -171,6 +174,7 @@ impl Default for ArchiveOptions {
         Self {
             headers: HeaderMode::Redeflate,
             level: 19,
+            search_log: None,
         }
     }
 }
@@ -187,6 +191,13 @@ impl ArchiveOptions {
     #[must_use]
     pub fn with_level(mut self, level: i32) -> Self {
         self.level = level;
+        self
+    }
+
+    /// Sets the zstd search depth (`searchLog`); `None` keeps the level's.
+    #[must_use]
+    pub fn with_search_log(mut self, search_log: Option<u32>) -> Self {
+        self.search_log = search_log;
         self
     }
 }
@@ -298,7 +309,8 @@ pub fn encode_frame(
     let body: Arc<[u8]> =
         crate::transpose_bytes(replay, &Options::default().with_headers(options.headers))?.into();
     let prefix = reference.map_or(&[][..], |a| &a.body);
-    let data = codec::compress_with_prefix(&body, prefix, options.level)?;
+    let data =
+        codec::compress_with_prefix_search(&body, prefix, options.level, options.search_log)?;
 
     let content = (options.headers == HeaderMode::Redeflate).then(|| content_sha256(replay));
     let flags = if reference.is_some() { REFERENCE } else { 0 }
