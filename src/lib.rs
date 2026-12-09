@@ -12,6 +12,7 @@ mod transpose;
 use binrw::io::{Cursor, NoSeek};
 use binrw::{BinRead, BinWrite};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use tracing::debug;
 
 pub use codec::{Codec, Compression};
@@ -270,8 +271,15 @@ pub mod internals {
 /// Returns [`Error::Binary`] if a stream exceeds 4 GiB.
 #[doc(hidden)]
 pub fn transpose_bytes(original: &[u8], options: &Options) -> Result<Vec<u8>, Error> {
-    let body = transpose::transpose(&replay::parse(original), options);
-    let mut out = NoSeek::new(Vec::with_capacity(original.len()));
+    body_bytes(
+        &transpose::transpose(&replay::parse(original), options),
+        original.len(),
+    )
+}
+
+/// Serializes a container body.
+pub(crate) fn body_bytes(body: &Body, capacity: usize) -> Result<Vec<u8>, Error> {
+    let mut out = NoSeek::new(Vec::with_capacity(capacity));
     body.write(&mut out).map_err(Error::from_binrw)?;
     Ok(out.into_inner())
 }
@@ -351,16 +359,26 @@ pub fn encode_collection(replays: &[(&str, &[u8])], options: Options) -> Result<
 /// headers are compressed. This is what decoding verifies for files encoded
 /// with [`HeaderMode::Redeflate`].
 pub fn content_sha256(replay: &[u8]) -> [u8; 32] {
+    content_sha256_of(&replay::parse(replay), |_, zheader| {
+        header::inflate_plain(zheader).map(Cow::Owned)
+    })
+}
+
+/// [`content_sha256`] of a parsed replay, given each chapter's inflated
+/// header (`None` if it does not inflate) by chapter index and deflated bytes.
+pub(crate) fn content_sha256_of<'a>(
+    parsed: &replay::Replay<'_>,
+    plain: impl Fn(usize, &[u8]) -> Option<Cow<'a, [u8]>>,
+) -> [u8; 32] {
     fn blob(hasher: &mut Sha256, bytes: &[u8]) {
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     }
-    let parsed = replay::parse(replay);
     let mut hasher = Sha256::new();
     hasher.update(b"aoe2 replay content v1");
     hasher.update((parsed.chapters.len() as u64).to_le_bytes());
-    for chapter in &parsed.chapters {
-        match header::inflate_plain(chapter.zheader) {
+    for (i, chapter) in parsed.chapters.iter().enumerate() {
+        match plain(i, chapter.zheader) {
             Some(plain) => {
                 hasher.update([1]);
                 blob(&mut hasher, &plain);

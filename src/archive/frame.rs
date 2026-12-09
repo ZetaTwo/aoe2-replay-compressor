@@ -9,7 +9,10 @@ use binrw::io::{Cursor, NoSeek};
 use binrw::{BinRead, BinWrite, binrw};
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Expected, HeaderMode, Options, codec, content_sha256, header, replay};
+use std::borrow::Cow;
+
+use crate::container::StoredHeader;
+use crate::{Error, Expected, HeaderMode, Options, codec, header, replay};
 
 /// [`FrameHeader::flags`]: the frame is compressed against a reference.
 const REFERENCE: u8 = 1;
@@ -306,13 +309,30 @@ pub fn encode_frame(
     options: &ArchiveOptions,
     reference: Option<&Anchor>,
 ) -> Result<Frame, Error> {
-    let body: Arc<[u8]> =
-        crate::transpose_bytes(replay, &Options::default().with_headers(options.headers))?.into();
+    // One parse and one inflate of each header serve the body, the content
+    // hash and the build.
+    let parsed = replay::parse(replay);
+    let transposed =
+        crate::transpose::transpose(&parsed, &Options::default().with_headers(options.headers));
+    let plain = |i: usize| match &transposed.chapters[i].header {
+        StoredHeader::Plain(plain) => Some(&plain.bytes[..]),
+        _ => None,
+    };
+    let content = (options.headers == HeaderMode::Redeflate)
+        .then(|| crate::content_sha256_of(&parsed, |i, _| plain(i).map(Cow::Borrowed)));
+    let build = match transposed.chapters.first().and_then(|_| plain(0)) {
+        Some(plain) => plain
+            .get(16..20)
+            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+            .filter(|&b| b != 0),
+        None => replay_build(replay),
+    };
+    let body: Arc<[u8]> = crate::body_bytes(&transposed, replay.len())?.into();
+    drop(transposed);
     let prefix = reference.map_or(&[][..], |a| &a.body);
     let data =
         codec::compress_with_prefix_search(&body, prefix, options.level, options.search_log)?;
 
-    let content = (options.headers == HeaderMode::Redeflate).then(|| content_sha256(replay));
     let flags = if reference.is_some() { REFERENCE } else { 0 }
         | if content.is_some() { CONTENT } else { 0 };
     let header = FrameHeader {
@@ -320,7 +340,7 @@ pub fn encode_frame(
         flags,
         id: FrameId::of(replay).0,
         original_len: replay.len() as u64,
-        build: replay_build(replay).unwrap_or(0),
+        build: build.unwrap_or(0),
         content_sha256: content,
         reference: reference.map(|a| a.id.0),
         body_len: body.len() as u64,
