@@ -204,6 +204,12 @@ impl Anchor {
     pub fn id(&self) -> FrameId {
         self.id
     }
+
+    /// The decompressed body used as the zstd prefix, for benchmarks.
+    #[doc(hidden)]
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
 }
 
 impl fmt::Debug for Anchor {
