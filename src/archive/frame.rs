@@ -327,8 +327,11 @@ pub fn encode_frame(
             .filter(|&b| b != 0),
         None => replay_build(replay),
     };
-    let body: Arc<[u8]> = crate::body_bytes(&transposed, replay.len())?.into();
+    let body = crate::body_bytes(&transposed, replay.len())?;
+    // Before the copy into the Arc: the body and its serialization are each the
+    // size of the inflated replay.
     drop(transposed);
+    let body: Arc<[u8]> = body.into();
     let prefix = reference.map(|a| Arc::clone(&a.body));
     let data = codec::compress_with_anchor(&body, prefix, options.level, options.search_log)?;
 
