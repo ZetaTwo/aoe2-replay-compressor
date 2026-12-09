@@ -235,7 +235,7 @@ impl Default for Options {
 /// Not part of the stable API: anything here may change in any release.
 #[doc(hidden)]
 pub mod internals {
-    pub use crate::codec::compress;
+    pub use crate::codec::{compress, compress_with_prefix, decompress_with_prefix};
     pub use crate::container::{Body, StoredHeader, Stream};
     pub use crate::delta::Transform;
     pub use crate::transpose::transpose;
