@@ -203,6 +203,10 @@ pub fn compress_with_prefix_search(
     Ok(out)
 }
 
+/// Inputs above this get a context that is dropped afterwards: zstd sizes the
+/// tables to the input, and keeping those of a 75 MB replay costs ~600 MB per thread.
+const KEEP_CONTEXT_MAX_INPUT: usize = 16 << 20;
+
 thread_local! {
     /// One compression context per thread, reused by [`compress_with_anchor`]:
     /// creating one allocates and clears the match tables (hundreds of MB at
@@ -247,8 +251,8 @@ pub fn compress_with_anchor(
         }
         let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(data.len()));
         let res = cctx.compress2(&mut out, data).map_err(zstd_error);
-        if res.is_err() {
-            // Don't keep a context in an unknown state.
+        if res.is_err() || data.len() > KEEP_CONTEXT_MAX_INPUT {
+            // Don't keep a context in an unknown state, or the tables of a rare huge input.
             *slot = None;
         }
         res.map(|_| out)
