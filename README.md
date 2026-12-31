@@ -1,5 +1,7 @@
 # aoe2-replay-compressor
 
+[![CI](https://github.com/ZetaTwo/aoe2-replay-compressor/actions/workflows/ci.yml/badge.svg)](https://github.com/ZetaTwo/aoe2-replay-compressor/actions/workflows/ci.yml)
+
 Losslessly re-encodes Age of Empires II: Definitive Edition replay files
 (`.aoe2record`) so they compress much better. Decoding gives back the original
 file byte for byte, verified with a SHA-256 checksum.

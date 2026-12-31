@@ -4,8 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Shows breakage from the outside (toolchain, runner) while the project is idle.
+  schedule:
+    - cron: "17 4 15 * *"
   # Run by release.yml, which publishes only if every job here passes.
   workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
