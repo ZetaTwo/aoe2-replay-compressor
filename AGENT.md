@@ -16,7 +16,7 @@ User-facing documentation lives in README.md.
   configured in `Cargo.toml` (`missing_docs`, `unsafe_code = "forbid"`, the
   default clippy groups). README.md is the crate documentation
   (`#![doc = include_str!]`), so its `rust` examples are compiled as doctests and
-  must build. `rust-version` is 1.89, the minimum preflate-rs needs.
+  must build. It targets stable Rust.
 - **Features:** `cli` (default) enables the binary and its dependencies (`clap`,
   `anyhow`, `tracing-subscriber`); without it, only the library is built.
   `transpose` and `delta` (`delta` implies `transpose`), both on by

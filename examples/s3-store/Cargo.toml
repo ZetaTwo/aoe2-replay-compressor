@@ -2,7 +2,6 @@
 name = "s3-store"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.89"
 publish = false
 description = "Example: replays in S3-compatible object storage, one object per replay"
 
